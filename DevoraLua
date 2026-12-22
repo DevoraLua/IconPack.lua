@@ -1,0 +1,1052 @@
+local _ok, _err = xpcall(function()
+    local _global = (typeof(getgenv) == "function" and getgenv()) or _G
+    local _sessionKey = "__RBX_ICON_PACK_ACTIVE_HANDLE"
+    if type(_global) == "table" and type(_global[_sessionKey]) == "table" then
+        local _prev = _global[_sessionKey]
+        if type(_prev.Dispose) == "function" then
+            pcall(_prev.Dispose)
+        end
+    end
+
+    local function _isFn(v)
+        return type(v) == "function"
+    end
+
+    local _env = {
+        HasCloneRef = _isFn(cloneref),
+        HasGetHui = _isFn(gethui),
+        HasProtectGui = type(syn) == "table" and _isFn(syn.protect_gui),
+        HasSetClipboard = _isFn(setclipboard),
+        HasSynClipboard = type(syn) == "table" and _isFn(syn.write_clipboard),
+        HasClipboardTable = type(Clipboard) == "table" and _isFn(Clipboard.set),
+        HasCustomAsset = _isFn(getcustomasset),
+        HasWriteFile = _isFn(writefile),
+        HasReadFile = _isFn(readfile),
+        HasIsFile = _isFn(isfile),
+        HasNewCClosure = _isFn(newcclosure),
+        IsTouchDevice = false,
+        IsMobileCompact = false,
+    }
+
+    local _svcCache = {}
+    local Services = setmetatable({}, {
+        __index = function(_, key)
+            local cached = _svcCache[key]
+            if cached ~= nil then
+                return cached
+            end
+            local ok, svc = pcall(game.GetService, game, key)
+            if ok and svc ~= nil then
+                if _env.HasCloneRef then
+                    local cOk, cloned = pcall(cloneref, svc)
+                    if cOk and cloned ~= nil then
+                        svc = cloned
+                    end
+                end
+                _svcCache[key] = svc
+                return svc
+            end
+            return nil
+        end,
+    })
+
+    local TweenService = Services.TweenService
+    local UserInputService = Services.UserInputService
+    local RunService = Services.RunService
+    local Stats = Services.Stats
+    local CoreGui = Services.CoreGui
+    local Players = Services.Players
+    local Workspace = Services.Workspace
+
+    if UserInputService ~= nil then
+        local tOk, hasTouch = pcall(function()
+            return UserInputService.TouchEnabled
+        end)
+        _env.IsTouchDevice = tOk and hasTouch == true
+    end
+
+    local function _makeJanitor()
+        local j = {
+            Items = {},
+            Disposed = false,
+        }
+        function j:Add(item)
+            if self.Disposed then
+                local it = typeof(item)
+                if it == "RBXScriptConnection" then
+                    pcall(function() item:Disconnect() end)
+                elseif it == "Instance" then
+                    pcall(function() item:Destroy() end)
+                elseif type(item) == "function" then
+                    pcall(item)
+                end
+                return item
+            end
+            self.Items[#self.Items + 1] = item
+            return item
+        end
+        function j:Cleanup()
+            if self.Disposed then
+                return false
+            end
+            self.Disposed = true
+            for i = #self.Items, 1, -1 do
+                local item = self.Items[i]
+                self.Items[i] = nil
+                local it = typeof(item)
+                if it == "RBXScriptConnection" then
+                    pcall(function() item:Disconnect() end)
+                elseif it == "Instance" then
+                    pcall(function() item:Destroy() end)
+                elseif type(item) == "function" then
+                    pcall(item)
+                end
+            end
+            return true
+        end
+        return j
+    end
+
+    local Janitor = _makeJanitor()
+
+    local function _safeMake(className, props, parent)
+        local inst = Instance.new(className)
+        if type(props) == "table" then
+            for k, v in pairs(props) do
+                if k ~= "Parent" then
+                    pcall(function()
+                        inst[k] = v
+                    end)
+                end
+            end
+        end
+        if parent ~= nil then
+            pcall(function()
+                inst.Parent = parent
+            end)
+        end
+        return inst
+    end
+
+    local function _safeTween(obj, info, goal)
+        if obj == nil or obj.Parent == nil then
+            return nil
+        end
+        local ok, tw = pcall(function()
+            return TweenService:Create(obj, info, goal)
+        end)
+        if ok and tw ~= nil then
+            tw:Play()
+            return tw
+        end
+        return nil
+    end
+
+    local function _resolveParent()
+        local localPlayer = Players and Players.LocalPlayer
+        local playerGui = nil
+        if localPlayer ~= nil then
+            local pOk, found = pcall(function()
+                return localPlayer:WaitForChild("PlayerGui", 4)
+            end)
+            if pOk then
+                playerGui = found
+            end
+        end
+        if _env.HasGetHui then
+            local hOk, hui = pcall(gethui)
+            if hOk and typeof(hui) == "Instance" then
+                return hui, playerGui, true
+            end
+        end
+        if _env.HasProtectGui and CoreGui ~= nil then
+            return CoreGui, playerGui, true
+        end
+        if CoreGui ~= nil then
+            local cOk = pcall(function()
+                return CoreGui:GetChildren()
+            end)
+            if cOk then
+                return CoreGui, playerGui, true
+            end
+        end
+        return playerGui, playerGui, false
+    end
+
+    local targetParent, fallbackGui, usingProtectedRoot = _resolveParent()
+    if targetParent == nil then
+        error("Unable to locate a valid GUI container")
+    end
+
+    local guiName = "RobloxIconPackGUI"
+    local function _purgeExisting(container)
+        if container == nil then
+            return
+        end
+        pcall(function()
+            local existing = container:FindFirstChild(guiName)
+            if existing ~= nil then
+                existing:Destroy()
+            end
+        end)
+    end
+    _purgeExisting(targetParent)
+    if fallbackGui ~= targetParent then
+        _purgeExisting(fallbackGui)
+    end
+
+    local ScreenGui = _safeMake("ScreenGui", {
+        Name = guiName,
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        DisplayOrder = 999,
+    }, nil)
+    Janitor:Add(ScreenGui)
+
+    if _env.HasProtectGui and usingProtectedRoot then
+        pcall(syn.protect_gui, ScreenGui)
+    end
+    local mountOk = pcall(function()
+        ScreenGui.Parent = targetParent
+    end)
+    if (not mountOk or ScreenGui.Parent == nil) and fallbackGui ~= nil then
+        pcall(function()
+            ScreenGui.Parent = fallbackGui
+        end)
+    end
+
+    local Config = {
+        NormalWidth = 480,
+        NormalHeight = 356,
+        MinWidth = 276,
+        MinHeight = 38,
+        NormalRadius = 11,
+        MinRadius = 19,
+        HeaderHeight = 36,
+        BannerHeight = 54,
+        CategoryHeight = 24,
+        ParticleCount = 22,
+        ChunkSize = 72,
+        DragDamping = 17.5,
+        GradientSpeed = 1.4,
+        BorderSpinSpeed = 30,
+        ToastDuration = 1.85,
+        UseParticles = true,
+        UseBannerCache = true,
+        ClampToViewport = true,
+        BannerUrl = "https://roblox-icon-pack-gui.ai.studio/assets/aistudio/Screenshot_20261222_115749_7f2fa0a3.jpg",
+        BannerCacheFile = "rbx_icon_pack_banner_v2.jpg",
+    }
+
+    local State = {
+        IsMinimized = false,
+        IsClosing = false,
+        IsDisposed = false,
+        IsDragging = false,
+        HasDragged = false,
+        BannerReady = false,
+        StatsVisible = true,
+        ParticlesActive = Config.UseParticles,
+        ActiveCategory = "All",
+        ActiveCategoryLower = "all",
+        TransitionToken = 0,
+        ToastToken = 0,
+        CardsBuilt = 0,
+    }
+
+    local function _copyToClipboard(text)
+        local payload = tostring(text)
+        local copied = false
+        if _env.HasSetClipboard then
+            copied = pcall(setclipboard, payload)
+        elseif _env.HasSynClipboard then
+            copied = pcall(syn.write_clipboard, payload)
+        elseif _env.HasClipboardTable then
+            copied = pcall(Clipboard.set, payload)
+        end
+        return copied
+    end
+
+    local function _dispose()
+        if State.IsDisposed then
+            return false
+        end
+        State.IsDisposed = true
+        State.IsClosing = true
+        State.IsDragging = false
+        State.ParticlesActive = false
+        Janitor:Cleanup()
+        if type(_global) == "table" and _global[_sessionKey] ~= nil then
+            _global[_sessionKey] = nil
+        end
+        return true
+    end
+
+    if type(_global) == "table" then
+        _global[_sessionKey] = {
+            Dispose = _dispose,
+            Version = 2,
+            Active = true,
+        }
+    end
+
+    local function _getViewport()
+        local cam = Workspace and Workspace.CurrentCamera
+        if cam ~= nil then
+            local vp = cam.ViewportSize
+            if vp.X > 0 and vp.Y > 0 then
+                return vp
+            end
+        end
+        return Vector2.new(1280, 720)
+    end
+
+    local normalSize = UDim2.new(0, Config.NormalWidth, 0, Config.NormalHeight)
+    local minSize = UDim2.new(0, Config.MinWidth, 0, Config.MinHeight)
+    local normalRadius = UDim.new(0, Config.NormalRadius)
+    local minRadius = UDim.new(0, Config.MinRadius)
+
+    local vpInit = _getViewport()
+    local initX = math.floor((vpInit.X - Config.NormalWidth) * 0.5)
+    local initY = math.floor((vpInit.Y - Config.NormalHeight) * 0.5)
+
+    local MainWindow = _safeMake("Frame", {
+        Name = "MainWindow",
+        Size = normalSize,
+        Position = UDim2.new(0, initX, 0, initY),
+        BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+        BorderSizePixel = 0,
+        ClipsDescendants = true,
+    }, ScreenGui)
+
+    local MainCorner = _safeMake("UICorner", {
+        CornerRadius = normalRadius,
+    }, MainWindow)
+
+    local MainStroke = _safeMake("UIStroke", {
+        Color = Color3.fromRGB(255, 255, 255),
+        Thickness = 1.3,
+        Transparency = 0.28,
+    }, MainWindow)
+
+    local BorderGradient = _safeMake("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(40, 40, 40)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(220, 220, 220)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(40, 40, 40)),
+        }),
+    }, MainStroke)
+
+    local ParticleLayer = _safeMake("Frame", {
+        Name = "WhiteFireLayer",
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
+        ZIndex = 1,
+    }, MainWindow)
+
+    local ParticlePool = {}
+    local rng = Random.new(math.floor(tick() * 1000) % 2147483647)
+
+    local function _resetEmber(ember, randomY)
+        ember.X = rng:NextNumber(0.02, 0.98)
+        ember.Y = randomY and rng:NextNumber(0.05, 1.02) or rng:NextNumber(1.01, 1.12)
+        ember.Vy = rng:NextNumber(0.08, 0.19)
+        ember.Drift = rng:NextNumber(0.015, 0.045)
+        ember.Size = rng:NextInteger(2, 5)
+        ember.MaxLife = rng:NextNumber(2.2, 4.8)
+        ember.Life = randomY and rng:NextNumber(0, ember.MaxLife * 0.9) or 0
+        ember.Phase = rng:NextNumber(0, math.pi * 2)
+        ember.BaseTrans = rng:NextNumber(0.76, 0.92)
+        ember.Active = true
+        ember.Glow.Size = UDim2.new(0, ember.Size * 2 + 2, 0, ember.Size * 2 + 2)
+        ember.Core.Size = UDim2.new(0, ember.Size, 0, ember.Size)
+    end
+
+    for i = 1, Config.ParticleCount do
+        local glow = _safeMake("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundColor3 = Color3.fromRGB(220, 220, 220),
+            BackgroundTransparency = 0.94,
+            BorderSizePixel = 0,
+            ZIndex = 1,
+        }, ParticleLayer)
+        _safeMake("UICorner", { CornerRadius = UDim.new(1, 0) }, glow)
+
+        local core = _safeMake("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0.5, 0),
+            BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+            BackgroundTransparency = 0.85,
+            BorderSizePixel = 0,
+            ZIndex = 1,
+        }, glow)
+        _safeMake("UICorner", { CornerRadius = UDim.new(1, 0) }, core)
+
+        local ember = {
+            Glow = glow,
+            Core = core,
+            X = 0,
+            Y = 0,
+            Vy = 0,
+            Drift = 0,
+            Size = 3,
+            Life = 0,
+            MaxLife = 3,
+            Phase = 0,
+            BaseTrans = 0.85,
+            Active = true,
+        }
+        _resetEmber(ember, true)
+        ParticlePool[i] = ember
+    end
+
+    local TitleBar = _safeMake("Frame", {
+        Name = "TitleBar",
+        Size = UDim2.new(1, 0, 0, Config.HeaderHeight),
+        BackgroundColor3 = Color3.fromRGB(5, 5, 5),
+        BackgroundTransparency = 0.14,
+        BorderSizePixel = 0,
+        ZIndex = 4,
+    }, MainWindow)
+
+    local TopSheen = _safeMake("Frame", {
+        Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+        BackgroundTransparency = 0.5,
+        BorderSizePixel = 0,
+        ZIndex = 5,
+    }, TitleBar)
+
+    _safeMake("UIGradient", {
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.5, 0.15),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+    }, TopSheen)
+
+    local StatusDot = _safeMake("Frame", {
+        Size = UDim2.new(0, 5, 0, 5),
+        Position = UDim2.new(0, 12, 0.5, -2),
+        BackgroundColor3 = Color3.fromRGB(240, 240, 240),
+        BorderSizePixel = 0,
+        ZIndex = 5,
+    }, TitleBar)
+    _safeMake("UICorner", { CornerRadius = UDim.new(1, 0) }, StatusDot)
+
+    local TitleLabel = _safeMake("TextLabel", {
+        Text = "Icon Pack",
+        Font = Enum.Font.GothamBold,
+        TextSize = 12,
+        TextColor3 = Color3.fromRGB(255, 255, 255),
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Position = UDim2.new(0, 23, 0, 0),
+        Size = UDim2.new(0, 100, 1, 0),
+        BackgroundTransparency = 1,
+        ZIndex = 5,
+    }, TitleBar)
+
+    local TitleGradient = _safeMake("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(65, 65, 65)),
+            ColorSequenceKeypoint.new(0.32, Color3.fromRGB(160, 160, 160)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+            ColorSequenceKeypoint.new(0.68, Color3.fromRGB(160, 160, 160)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(65, 65, 65)),
+        }),
+    }, TitleLabel)
+
+    local StatsLabel = _safeMake("TextLabel", {
+        Text = "FPS: 60 | Ping: 35ms",
+        Font = Enum.Font.Code,
+        TextSize = 9,
+        TextColor3 = Color3.fromRGB(165, 165, 165),
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Position = UDim2.new(0, 108, 0, 0),
+        Size = UDim2.new(1, -172, 1, 0),
+        BackgroundTransparency = 1,
+        ZIndex = 5,
+    }, TitleBar)
+
+    local ControlsFrame = _safeMake("Frame", {
+        Size = UDim2.new(0, 52, 1, 0),
+        Position = UDim2.new(1, -60, 0, 0),
+        BackgroundTransparency = 1,
+        ZIndex = 5,
+    }, TitleBar)
+
+    local MinimizeBtn = _safeMake("TextButton", {
+        Text = "-",
+        Font = Enum.Font.GothamBold,
+        TextSize = 14,
+        TextColor3 = Color3.fromRGB(220, 220, 220),
+        Size = UDim2.new(0, 22, 0, 20),
+        Position = UDim2.new(0, 0, 0.5, -10),
+        BackgroundColor3 = Color3.fromRGB(16, 16, 16),
+        BorderSizePixel = 0,
+        AutoButtonColor = false,
+        ZIndex = 6,
+    }, ControlsFrame)
+    _safeMake("UICorner", { CornerRadius = UDim.new(0, 10) }, MinimizeBtn)
+    _safeMake("UIStroke", { Color = Color3.fromRGB(68, 68, 68), Thickness = 1 }, MinimizeBtn)
+
+    local CloseBtn = _safeMake("TextButton", {
+        Text = "×",
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextColor3 = Color3.fromRGB(220, 220, 220),
+        Size = UDim2.new(0, 22, 0, 20),
+        Position = UDim2.new(0, 27, 0.5, -10),
+        BackgroundColor3 = Color3.fromRGB(16, 16, 16),
+        BorderSizePixel = 0,
+        AutoButtonColor = false,
+        ZIndex = 6,
+    }, ControlsFrame)
+    _safeMake("UICorner", { CornerRadius = UDim.new(0, 10) }, CloseBtn)
+    _safeMake("UIStroke", { Color = Color3.fromRGB(68, 68, 68), Thickness = 1 }, CloseBtn)
+
+    local BodyFrame = _safeMake("Frame", {
+        Name = "BodyFrame",
+        Size = UDim2.new(1, 0, 1, -Config.HeaderHeight),
+        Position = UDim2.new(0, 0, 0, Config.HeaderHeight),
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
+        ZIndex = 3,
+    }, MainWindow)
+
+    local BannerContainer = _safeMake("Frame", {
+        Size = UDim2.new(1, -20, 0, Config.BannerHeight),
+        Position = UDim2.new(0, 10, 0, 8),
+        BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+        BorderSizePixel = 0,
+        ClipsDescendants = true,
+        ZIndex = 3,
+    }, BodyFrame)
+    _safeMake("UICorner", { CornerRadius = UDim.new(0, 9) }, BannerContainer)
+    _safeMake("UIStroke", { Color = Color3.fromRGB(66, 66, 66), Thickness = 1 }, BannerContainer)
+
+    local FallbackTitle = _safeMake("TextLabel", {
+        Text = "Icon Pack",
+        Font = Enum.Font.GothamBlack,
+        TextSize = 22,
+        TextColor3 = Color3.fromRGB(255, 255, 255),
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        ZIndex = 3,
+    }, BannerContainer)
+    _safeMake("UIGradient", {
+        Rotation = 90,
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 255, 255)),
+            ColorSequenceKeypoint.new(0.5, Color3.fromRGB(195, 195, 195)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(85, 85, 85)),
+        }),
+    }, FallbackTitle)
+
+    local BannerImage = _safeMake("ImageLabel", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        ScaleType = Enum.ScaleType.Crop,
+        ImageTransparency = 1,
+        ZIndex = 4,
+    }, BannerContainer)
+
+    if Config.BannerUrl ~= "" and _env.HasCustomAsset and _env.HasWriteFile then
+        task.spawn(function()
+            local fileReady = false
+            if Config.UseBannerCache and _env.HasIsFile then
+                local iOk, exists = pcall(isfile, Config.BannerCacheFile)
+                fileReady = iOk and exists == true
+            end
+            if not fileReady then
+                local dOk, imgData = pcall(function()
+                    return game:HttpGet(Config.BannerUrl)
+                end)
+                if dOk and type(imgData) == "string" and #imgData > 128 then
+                    fileReady = pcall(writefile, Config.BannerCacheFile, imgData)
+                end
+            end
+            if fileReady and not State.IsDisposed then
+                local aOk, uri = pcall(getcustomasset, Config.BannerCacheFile)
+                if aOk and type(uri) == "string" and uri ~= "" and BannerImage.Parent ~= nil then
+                    BannerImage.Image = uri
+                    BannerImage.ImageTransparency = 0
+                    FallbackTitle.Visible = false
+                    State.BannerReady = true
+                end
+            end
+        end)
+    end
+
+    local CatScroll = _safeMake("ScrollingFrame", {
+        Size = UDim2.new(1, -20, 0, Config.CategoryHeight),
+        Position = UDim2.new(0, 10, 0, 68),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        CanvasSize = UDim2.new(0, 960, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.X,
+        ScrollBarThickness = 0,
+        ZIndex = 3,
+    }, BodyFrame)
+    _safeMake("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        Padding = UDim.new(0, 5),
+    }, CatScroll)
+
+    local Categories = {"All","Combat","Economy","Player","Navigation","Media","Vehicles","Tools","Gaming & Arcade","Nature & FX","UI & System"}
+    local CategoryButtons = {}
+
+    local ScrollList = _safeMake("ScrollingFrame", {
+        Size = UDim2.new(1, -20, 1, -104),
+        Position = UDim2.new(0, 10, 0, 98),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 3,
+        ScrollBarImageColor3 = Color3.fromRGB(90, 90, 90),
+        CanvasSize = UDim2.new(0, 0, 0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ZIndex = 3,
+    }, BodyFrame)
+    _safeMake("UIGridLayout", {
+        CellSize = UDim2.new(0.486, 0, 0, 38),
+        CellPadding = UDim2.new(0.028, 0, 0, 5),
+    }, ScrollList)
+
+    local ToastHost = _safeMake("Frame", {
+        Size = UDim2.new(0, 250, 0, 30),
+        Position = UDim2.new(0.5, -125, 0, -40),
+        BackgroundColor3 = Color3.fromRGB(8, 8, 8),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Visible = false,
+        ZIndex = 50,
+    }, ScreenGui)
+    _safeMake("UICorner", { CornerRadius = UDim.new(0, 15) }, ToastHost)
+    local ToastStroke = _safeMake("UIStroke", {
+        Color = Color3.fromRGB(115, 115, 115),
+        Thickness = 1.1,
+        Transparency = 1,
+    }, ToastHost)
+    local ToastText = _safeMake("TextLabel", {
+        Text = "",
+        Font = Enum.Font.GothamBold,
+        TextSize = 10,
+        TextColor3 = Color3.fromRGB(255, 255, 255),
+        TextTransparency = 1,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        Size = UDim2.new(1, -18, 1, 0),
+        Position = UDim2.new(0, 9, 0, 0),
+        BackgroundTransparency = 1,
+        ZIndex = 51,
+    }, ToastHost)
+
+    local function _showToast(title, detail)
+        State.ToastToken = State.ToastToken + 1
+        local token = State.ToastToken
+        ToastText.Text = title .. ": " .. detail
+        ToastHost.Visible = true
+        ToastHost.Position = UDim2.new(0.5, -125, 0, -40)
+        _safeTween(ToastHost, TweenInfo.new(0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+            Position = UDim2.new(0.5, -125, 0, 16),
+            BackgroundTransparency = 0.06,
+        })
+        _safeTween(ToastStroke, TweenInfo.new(0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+            Transparency = 0.15,
+        })
+        _safeTween(ToastText, TweenInfo.new(0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {
+            TextTransparency = 0,
+        })
+        task.delay(Config.ToastDuration, function()
+            if State.IsDisposed or State.ToastToken ~= token then
+                return
+            end
+            local outTw = _safeTween(ToastHost, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                Position = UDim2.new(0.5, -125, 0, -40),
+                BackgroundTransparency = 1,
+            })
+            _safeTween(ToastStroke, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                Transparency = 1,
+            })
+            _safeTween(ToastText, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                TextTransparency = 1,
+            })
+            if outTw ~= nil then
+                outTw.Completed:Connect(function()
+                    if State.ToastToken == token and ToastHost.Parent ~= nil then
+                        ToastHost.Visible = false
+                    end
+                end)
+            end
+        end)
+    end
+
+    local RawIconData = {{"Award","108634972828842","Gaming & Arcade"},{"Backpack","117589225473403","Player"},{"Badge Check","79143359738739","Economy"},{"Bell","123130994927055","Player"},{"Car","99033543071984","Vehicles"},{"Check","93912665739148","UI & System"},{"Code","113882494754985","Tools"},{"Coins","131492848525143","Economy"},{"Compass","128758269076563","Navigation"},{"Copy","135359646165693","UI & System"},{"Crosshair","87144352307029","Combat"},{"Crown","82713747993935","Gaming & Arcade"},{"Download","91190904673424","Tools"},{"Eye","111545834461192","Player"},{"Facebook","136121466564374","Player"},{"Flame","100387296039230","Combat"},{"Gamepad","78471907943373","Gaming & Arcade"},{"Gamepad 2","126074969556515","Gaming & Arcade"},{"Gem","119885288633197","Economy"},{"Github","110130211214647","Tools"},{"Hammer","115289920652097","Tools"},{"Heart","86002618026030","Player"},{"House","76201794045889","UI & System"},{"Instagram","74573780479924","Player"},{"Key","78619442115317","Tools"},{"Linkedin","134426323570150","Player"},{"Lock","94511696014400","Tools"},{"Minus","94928568214894","UI & System"},{"Music","108457675590893","Media"},{"Pickaxe","133350386368964","Tools"},{"Play","109039889229614","Media"},{"Plus","125345744382215","UI & System"},{"Rocket","106868089574304","Gaming & Arcade"},{"Search","91945241943601","UI & System"},{"Settings","133220441796193","Tools"},{"Shield","129838924496395","Combat"},{"Shopping Cart","127259338256299","Economy"},{"Skull","138085898063966","Combat"},{"Sparkles","136365218255099","Gaming & Arcade"},{"Star","101421323940034","Nature & FX"},{"Sword","105666445812762","Combat"},{"Swords","101454174088778","Combat"},{"Target","135691454830657","Combat"},{"Terminal","126365458678145","Tools"},{"Trash","140189920092418","UI & System"},{"Trophy","98289898073039","Gaming & Arcade"},{"Twitch","100476984566064","Media"},{"Twitter","117786599208596","Player"},{"Upload","129663480759945","Tools"},{"User","115081745706227","Player"},{"Users","115802506829292","Player"},{"Volume 2","106906148246044","Media"},{"WiFi","116858464331400","UI & System"},{"Wrench","106930984915712","Tools"},{"X","77236530693648","UI & System"},{"Youtube","92816024184609","Media"},{"Zap","124496590373771","Combat"},{"At Sign","78418522232697","UI & System"},{"Atom","78103215225310","Nature & FX"},{"Audio Lines","109295896970635","Media"},{"Audio Waveform","134172169762647","Media"},{"Axe","86796167900966","Combat"},{"Axis 3D","130973782921698","UI & System"},{"Baby","107828501416720","Player"},{"Badge","101069278243469","Economy"},{"Badge Alert","125835769625602","Economy"},{"Badge Cent","108541587820688","Economy"},{"Badge Dollar Sign","78044874051075","Economy"},{"Badge Euro","81684531533963","Economy"},{"Badge Indian Rupee","93671742885442","Economy"},{"Badge Info","83002216537319","Economy"},{"Badge Japanese Yen","99092547571538","Economy"},{"Badge Minus","82800689307670","Economy"},{"Badge Percent","134435692438780","Economy"},{"Badge Plus","84959417322352","Economy"},{"Badge Pound Sterling","121690330880035","Economy"},{"Badge Question Mark","112986438544951","Economy"},{"Badge Russian Ruble","79381563964583","Economy"},{"Badge Swiss Franc","102569878266441","Economy"},{"Badge Turkish Lira","107775557108406","Economy"},{"Badge X","119011691709147","Economy"},{"Baggage Claim","109420104384194","UI & System"},{"Balloon","121405310905410","UI & System"},{"Ban","124874376164890","Combat"},{"Banana","138261300898185","Nature & FX"},{"Bandage","78104631286410","Player"},{"Banknote","97712788489732","Economy"},{"Banknote Arrow Down","94935835599341","Economy"},{"Banknote Arrow Up","94649080257604","Economy"},{"Banknote X","77918780763893","Economy"},{"Barcode","103895353200896","Tools"},{"Barrel","84526947335871","UI & System"},{"Baseline","123327579483954","UI & System"},{"Bath","85533849209748","UI & System"},{"Battery","117403242776164","UI & System"},{"Battery Charging","124744065983856","UI & System"},{"Battery Full","122492588917206","UI & System"},{"Battery Low","111090684522585","UI & System"},{"Battery Medium","81517550251328","UI & System"},{"Battery Plus","105884967079314","UI & System"},{"Battery Warning","70733247939307","UI & System"},{"Beaker","95721610600008","Nature & FX"},{"Bean","126127347716437","UI & System"},{"Bean Off","104172197571254","UI & System"},{"Bed","131614903512148","UI & System"},{"Bed Double","104944440658672","UI & System"},{"Bed Single","135780391490005","UI & System"},{"Beef","130837241455429","Nature & FX"},{"Beer","136544726327410","Nature & FX"},{"Beer Off","113238004375117","Nature & FX"},{"Bell Dot","137814036764762","Player"},{"Bell Electric","110877010256431","Player"},{"Bell Minus","139740206361808","Player"},{"Bell Off","120148286463160","Player"},{"Bell Plus","81653441374761","Player"},{"Bell Ring","88427421268311","Player"},{"Between Horizontal End","106240067862740","UI & System"},{"Between Horizontal Start","134104930586667","UI & System"},{"Between Vertical End","91970126747657","UI & System"},{"Between Vertical Start","95825499800855","UI & System"},{"Biceps Flexed","116918000721802","Player"},{"Bike","93860784398714","Vehicles"},{"Binary","72504253309782","UI & System"},{"Binoculars","131891142101954","UI & System"},{"Biohazard","126479797612283","Combat"},{"Bird","133422138891768","Nature & FX"},{"Birdhouse","87993136314590","UI & System"},{"Bitcoin","107738039788728","Economy"},{"Blend","104477123028155","UI & System"},{"Blinds","105725761168974","UI & System"},{"Blocks","128289598210700","UI & System"},{"Bluetooth","117544240087616","UI & System"},{"Bluetooth Connected","79679225507253","UI & System"},{"Bluetooth Off","133499390893571","UI & System"},{"Bluetooth Searching","89823903733661","UI & System"},{"Bold","105420856578468","UI & System"},{"Bolt","78903857382511","UI & System"},{"Bomb","72916572327175","Combat"},{"Bone","72210323414819","UI & System"},{"Book","109205447311687","UI & System"},{"Book A","105025155985548","UI & System"},{"Book Alert","133222348719349","UI & System"},{"Book Audio","73831439678379","Media"},{"Book Check","110510216294989","UI & System"},{"Book Copy","86553682595562","UI & System"},{"Book Dashed","97119247239473","UI & System"},{"Book Down","124275321740080","UI & System"},{"Book Headphones","110130205736954","Media"},{"Book Heart","126378239848409","Player"},{"Book Image","106328202114750","Media"},{"Book Key","74692343655498","Tools"},{"Book Lock","133239655845076","Tools"},{"Book Marked","123292948367309","UI & System"},{"Book Minus","95814190194414","UI & System"},{"Book Open","90684948502745","UI & System"},{"Book Open Check","81719137346697","UI & System"},{"Book Open Text","131670179187581","UI & System"},{"Book Plus","93041381340845","UI & System"},{"Book Search","86991063547873","UI & System"},{"Book Text","138976576474287","UI & System"},{"Book Type","138803769854781","UI & System"},{"Book Up","89181638588032","UI & System"},{"Book Up 2","72071545428403","UI & System"},{"Book User","137062664100027","Player"},{"Book X","93036949634456","UI & System"},{"Bookmark","137563418751591","UI & System"},{"Bookmark Check","105215459770256","UI & System"},{"Bookmark Minus","124639392112523","UI & System"},{"Bookmark Plus","83820304773034","UI & System"},{"Bookmark X","91812843270748","UI & System"},{"Boom Box","101873940947142","Media"},{"Bot","133773993429564","Gaming & Arcade"},{"Bot Message Square","92510063370273","Gaming & Arcade"},{"Bot Off","108543508433081","Gaming & Arcade"},{"Bottle Wine","101509839720646","Nature & FX"},{"Bow Arrow","104286347500580","Combat"},{"Box","120480840237346","UI & System"},{"Box Cursor","118431890395283","UI & System"},{"Boxes","70705022740112","UI & System"},{"Braces","71410319989637","Tools"},{"Brackets","100466999541683","Tools"},{"Brain","105420065001352","UI & System"},{"Brain Circuit","111619436508221","UI & System"},{"Brain Cog","125644041545805","Tools"},{"Brick Wall","74532977507460","UI & System"},{"Brick Wall Fire","126593357672697","UI & System"},{"Brick Wall Shield","133985704599361","Combat"},{"Briefcase","123691428262703","Player"},{"Briefcase Business","106233706698656","Player"},{"Briefcase Conveyor Belt","93016641417203","Player"},{"Briefcase Medical","75062950648671","Player"},{"Bring To Front","126328973811279","UI & System"},{"Brush","109102738561528","Tools"},{"Brush Cleaning","120573723728306","Tools"},{"Bubbles","104930643040321","UI & System"},{"Bug","84630028414530","Tools"},{"Bug Off","74722136826213","Tools"},{"Bug Play","127045467886833","Media"},{"Building","140526950573732","UI & System"},{"Building 2","83751222844644","UI & System"},{"Bus","87713842327421","Vehicles"},{"Bus Front","132297060847537","Vehicles"},{"Cable","74215587477140","UI & System"},{"Cable Car","94782195747525","Vehicles"},{"Cake","139910363263700","Nature & FX"},{"Cake Slice","76587968622652","Nature & FX"},{"Calculator","73406636990524","Tools"},{"Calendar","85791777900932","UI & System"},{"Calendar 1","107348168349136","UI & System"},{"Calendar Arrow Down","72934861239833","UI & System"},{"Calendar Arrow Up","85531691005279","UI & System"},{"Calendar Check","80352419933638","UI & System"},{"Calendar Check 2","105131674390329","UI & System"},{"Calendar Clock","124107120539309","UI & System"},{"Calendar Cog","88588014043055","Tools"},{"Calendar Days","125831926150010","UI & System"},{"Calendar Fold","132979032204448","UI & System"},{"Calendar Heart","140528850626336","Player"},{"Calendar Minus","105129644834870","UI & System"},{"Calendar Minus 2","102229373503278","UI & System"},{"Calendar Off","120531447039930","UI & System"},{"Calendar Plus","83541305227698","UI & System"},{"Calendar Plus 2","92389488252232","UI & System"},{"Calendar Range","98589321189378","UI & System"},{"Calendar Search","117788617781492","UI & System"},{"Calendar Sync","85318231845845","UI & System"},{"Calendar X","109238628566451","UI & System"},{"Calendar X 2","80114460386350","UI & System"},{"Calendars","90147894644234","UI & System"},{"Camera","98791383245014","Media"},{"Camera Off","133147778329150","Media"},{"Candy","91608414395872","Nature & FX"},{"Candy Cane","111589728477238","Nature & FX"},{"Candy Off","78338209455985","Nature & FX"},{"Cannabis","120611420707817","UI & System"},{"Cannabis Off","91974603400079","UI & System"},{"Captions","110326073098212","Media"},{"Captions Off","73588178470315","Media"},{"Car Front","121299472162071","Vehicles"},{"Car Taxi Front","99936805725980","Vehicles"},{"Caravan","111188693892010","Vehicles"},{"Card Sim","85154336848831","UI & System"},{"Carrot","100708867595226","Nature & FX"},{"Case Lower","126021472936276","UI & System"},{"Case Sensitive","111164687245341","UI & System"},{"Case Upper","91500672829935","UI & System"},{"Cassette Tape","99226113082202","Media"},{"Cast","121389558354144","Media"},{"Castle","74919075125008","UI & System"},{"Cat","105691245931464","Nature & FX"},{"CCTV","99400889466092","UI & System"},{"Chart Area","138006907627603","Economy"},{"Chart Bar","83919178800535","Economy"},{"Chart Bar Big","122355989402740","Economy"},{"Chart Bar Decreasing","134595523967571","Economy"},{"Chart Bar Increasing","111150231340258","Economy"},{"Chart Bar Stacked","125214616840690","Economy"},{"Chart Candlestick","110302829179307","Economy"},{"Chart Column","73204195674356","Economy"},{"Chart Column Big","104057454861303","Economy"},{"Chart Column Decreasing","88222336946801","Economy"},{"Chart Column Increasing","79290188970998","Economy"},{"Chart Column Stacked","81017967322274","Economy"},{"Chart Gantt","132073120842056","Economy"},{"Chart Line","121308741910400","Economy"},{"Chart Network","72077408709363","Economy"},{"Chart No Axes Column","131201747642388","Economy"},{"Chart No Axes Column Decreasing","98113069755098","Economy"},{"Chart No Axes Column Increasing","138137400557270","Economy"},{"Chart No Axes Combined","133957068423463","Economy"},{"Chart No Axes Gantt","96882165237397","Economy"},{"Chart Pie","71475098014574","Economy"},{"Chart Scatter","82277887010543","Economy"},{"Chart Spline","122114422242987","Economy"},{"Check Check","137576248390144","UI & System"},{"Check Line","79498427309730","UI & System"},{"Chef Hat","89577423965873","UI & System"},{"Cherry","113094099285506","Nature & FX"},{"Chess Bishop","125955788397703","Gaming & Arcade"},{"Chess King","105753699060442","Gaming & Arcade"},{"Chess Knight","84787721771631","Gaming & Arcade"},{"Chess Pawn","82211505078392","Gaming & Arcade"},{"Chess Queen","118624970079743","Gaming & Arcade"},{"Chess Rook","80805371665369","Gaming & Arcade"},{"Chevron Down","117180161825809","Navigation"},{"Chevron First","102306234093929","Navigation"},{"Chevron Last","107104962455329","Navigation"},{"Chevron Left","107604297971776","Navigation"},{"Chevron Right","88401619016130","Navigation"},{"Chevron Up","120324504951286","Navigation"},{"Chevrons Down","72887284340313","Navigation"},{"Chevrons Down Up","78196172165190","Navigation"},{"Chevrons Left","114569053991168","Navigation"},{"Chevrons Left Right","137790779341811","Navigation"},{"Chevrons Left Right Ellipsis","94125829279884","Navigation"},{"Chevrons Right","122572155930536","Navigation"},{"Chevrons Right Left","80356735564102","Navigation"},{"Chevrons Up","131990463698976","Navigation"},{"Chevrons Up Down","89630246899560","Navigation"},{"Chromium","72684963011807","Player"},{"Church","90667853872110","UI & System"},{"Cigarette","103697207249167","UI & System"},{"Cigarette Off","104447392870041","UI & System"},{"Circle","92423141538813","UI & System"},{"Circle Alert","72204937258553","UI & System"},{"Circle Arrow Down","72785408320975","UI & System"},{"Circle Arrow Left","83410910142304","UI & System"},{"Circle Arrow Out Down Left","104648596319617","UI & System"},{"Circle Arrow Out Down Right","121352185008399","UI & System"},{"Circle Arrow Out Up Left","138560891287630","UI & System"},{"Circle Arrow Out Up Right","96255351434449","UI & System"},{"Circle Arrow Right","76093623603920","UI & System"},{"Circle Arrow Up","71626466058968","UI & System"},{"Circle Check","138308485898114","UI & System"},{"Circle Check Big","120221107559996","UI & System"},{"Circle Chevron Down","108340596727957","Navigation"},{"Circle Chevron Left","86433297609028","Navigation"},{"Circle Chevron Right","89563013833186","Navigation"},{"Circle Chevron Up","138781413150298","Navigation"},{"Circle Dashed","83409528229075","UI & System"},{"Circle Divide","98170227587737","UI & System"},{"Circle Dollar Sign","86249917876227","Economy"},{"Circle Dot","131053943975756","UI & System"},{"Circle Dot Dashed","103217369613479","UI & System"},{"Circle Ellipsis","136894481015158","UI & System"},{"Circle Equal","90759371612071","UI & System"},{"Circle Fading Arrow Up","140512490727697","UI & System"},{"Circle Fading Plus","99110131130949","UI & System"},{"Circle Gauge","91097114340089","UI & System"},{"Circle Minus","71756427051900","UI & System"},{"Circle Off","71781883436004","UI & System"},{"Circle Parking","78053093729310","Vehicles"},{"Circle Parking Off","123048944547618","Vehicles"},{"Circle Pause","128965778180211","Media"},{"Circle Percent","107289110934503","Economy"},{"Circle Pile","103516754747210","UI & System"},{"Circle Play","98026298413569","Media"},{"Circle Plus","119425335056140","UI & System"},{"Circle Pound Sterling","88160047199378","Economy"},{"Circle Power","79399389556261","UI & System"},{"Circle Question Mark","123283831963359","UI & System"},{"Circle Slash","87827697055941","UI & System"},{"Circle Slash 2","124254901710236","UI & System"},{"Circle Small","136965988357186","UI & System"},{"Circle Star","102592684437006","Nature & FX"},{"Circle Stop","136296306672720","UI & System"},{"Circle User","137010776576275","Player"},{"Circle User Round","109165860219810","Player"},{"Circle X","88505630454141","UI & System"},{"Circuit Board","114348481085378","Tools"},{"Citrus","96862553076122","Nature & FX"},{"Clapperboard","115477796388441","Media"},{"Clipboard","112050833024598","Tools"},{"Clipboard Check","72529435800876","Tools"},{"Clipboard Clock","95227053267921","Tools"},{"Clipboard Copy","109617987926447","Tools"},{"Clipboard List","130578898112223","Tools"},{"Clipboard Minus","136991016523717","Tools"},{"Clipboard Paste","110434479988386","Tools"},{"Clipboard Pen","124727481335882","Tools"},{"Clipboard Pen Line","73922571174509","Tools"},{"Clipboard Plus","135328318183684","Tools"},{"Clipboard Type","111564391596350","Tools"},{"Clipboard X","91391147800454","Tools"},{"Clock","74192896732547","UI & System"},{"Clock 1","127933901354976","UI & System"},{"Clock 10","123999945177681","UI & System"},{"Clock 11","102756306219962","UI & System"},{"Clock 12","91100207946422","UI & System"},{"Clock 2","117476433379279","UI & System"},{"Clock 3","132004773718586","UI & System"},{"Clock 4","96782226744005","UI & System"},{"Clock 5","72695908423843","UI & System"},{"Clock 6","78065201228812","UI & System"},{"Clock 7","116046108751493","UI & System"},{"Clock 8","112707279226083","UI & System"},{"Clock 9","76038995134269","UI & System"},{"Clock Alert","134911503501726","UI & System"},{"Clock Arrow Down","90081844971580","UI & System"},{"Clock Arrow Up","126794430949272","UI & System"},{"Clock Check","129125061315434","UI & System"},{"Clock Fading","134701222960174","UI & System"},{"Clock Plus","70429754771619","UI & System"},{"Closed Caption","98398653227758","Media"},{"Cloud","111761273650799","Nature & FX"},{"Cloud Alert","132379840351086","Nature & FX"},{"Cloud Backup","136907574926828","Nature & FX"},{"Cloud Check","110302489377851","Nature & FX"},{"Cloud Cog","84621387670930","Tools"},{"Cloud Download","133352081791342","Tools"},{"Cloud Drizzle","132814596265753","Nature & FX"},{"Cloud Fog","114590890291501","Nature & FX"},{"Cloud Hail","109321868651553","Nature & FX"},{"Cloud Lightning","84308572473224","Nature & FX"},{"Cloud Moon","138713251855440","Nature & FX"},{"Cloud Moon Rain","101816035172791","Nature & FX"},{"Cloud Off","86319196334489","Nature & FX"},{"Cloud Rain","107423375039555","Nature & FX"},{"Cloud Rain Wind","93825727990368","Nature & FX"},{"Cloud Snow","123189207890011","Nature & FX"},{"Cloud Sun","114959088474983","Nature & FX"},{"Cloud Sun Rain","135913427689965","Nature & FX"},{"Cloud Sync","137089036841185","Nature & FX"},{"Cloud Upload","90576021025627","Tools"},{"Cloudy","107193080990397","Nature & FX"},{"Clover","88589189414290","Nature & FX"},{"Club","134474805773761","Gaming & Arcade"},{"Code XML","117546985576898","Tools"},{"Codepen","103587477823147","Player"},{"Codesandbox","94252591404759","Player"},{"Coffee","119567681345699","Nature & FX"},{"Cog","129338365599931","Tools"},{"Columns 2","102524189761352","UI & System"},{"Columns 3","140056646151846","UI & System"},{"Columns 3 Cog","135301740957781","Tools"},{"Columns 4","77983371164851","UI & System"},{"Combine","84122532428769","UI & System"},{"Command","82423749079391","UI & System"},{"Component","123876871165071","UI & System"},{"Computer","101614832999577","UI & System"},{"Concierge Bell","80715889774089","Player"},{"Cone","112759799000247","UI & System"},{"Construction","138052073559226","Tools"},{"Contact","73394776218606","Player"},{"Contact Round","105397737545846","Player"},{"Container","137807799458955","UI & System"},{"Contrast","116274385783088","UI & System"},{"Cookie","104152176366636","Nature & FX"},{"Cooking Pot","118170438784095","UI & System"},{"Copy Check","109953281659088","UI & System"},{"Copy Minus","76245254669947","UI & System"},{"Copy Plus","105549642703671","UI & System"},{"Copy Slash","121326887634810","UI & System"},{"Copy X","90592251924166","UI & System"},{"Copyleft","96645995275878","UI & System"},{"Copyright","101027222801628","UI & System"},{"Corner Down Left","97028170034299","Navigation"},{"Corner Down Right","135768658911903","Navigation"},{"Corner Left Down","101774192012536","Navigation"},{"Corner Left Up","91087814915887","Navigation"},{"Corner Right Down","118793929980502","Navigation"},{"Corner Right Up","118018683531153","Navigation"},{"Corner Up Left","125609382973215","Navigation"},{"Corner Up Right","135320553964153","Navigation"},{"CPU","120741046380530","Tools"},{"Creative Commons","108235978310729","UI & System"},{"Credit Card","139361652934079","Economy"},{"Croissant","107061797028559","Nature & FX"},{"Crop","71110741160047","UI & System"},{"Cross","86511512838514","UI & System"},{"Cuboid","90048961423031","UI & System"},{"Cup Soda","116507713408270","UI & System"},{"Currency","75205444576697","Economy"},{"Cursor Hand","94496386032820","UI & System"},{"Cylinder","138333106989453","UI & System"},{"Dam","134029917839956","UI & System"},{"Database","77906713484125","Tools"},{"Database Backup","76405646336723","Tools"},{"Database Zap","88423990748357","Combat"},{"Decimals Arrow Left","109822392756830","UI & System"},{"Decimals Arrow Right","88436732795881","UI & System"},{"Delete","137640389285894","UI & System"},{"Dessert","96131317014407","UI & System"},{"Diameter","103611407698224","UI & System"},{"Diamond","70536521161980","Economy"},{"Diamond Minus","92573884145443","Economy"},{"Diamond Percent","76719758131489","Economy"},{"Diamond Plus","91599084490542","Economy"},{"Dice 1","98811937977189","Gaming & Arcade"},{"Dice 2","106328210314222","Gaming & Arcade"},{"Dice 3","103136183169300","Gaming & Arcade"},{"Dice 4","100268753062109","Gaming & Arcade"},{"Dice 5","78707838612844","Gaming & Arcade"},{"Dice 6","76336948996306","Gaming & Arcade"},{"Dices","103559970986693","Gaming & Arcade"},{"Diff","113701397969565","UI & System"},{"Disc","77493749630434","Media"},{"Disc 2","140221579562915","Media"},{"Disc 3","113448573541226","Media"},{"Disc Album","85709620792124","Media"},{"Divide","114159277404145","UI & System"},{"Dna","87098324609177","Nature & FX"},{"Dna Off","132785367401392","Nature & FX"},{"Dock","132143347122689","UI & System"},{"Dog","91021448477196","Nature & FX"},{"Dollar Sign","102739438416112","Economy"},{"Donut","118885546396771","Nature & FX"},{"Door Closed","133089795157958","UI & System"},{"Door Closed Locked","111315538080830","UI & System"},{"Door Open","77410198638906","UI & System"},{"Dot","101591879677247","UI & System"},{"Dotted Box Mouse","129271656337449","UI & System"},{"Drafting Compass","91965031394314","Navigation"},{"Drama","100859129653287","UI & System"},{"Dribbble","103891740075912","Player"},{"Drill","116351381618860","Tools"},{"Drone","85869021453151","UI & System"},{"Droplet","112500146951160","Nature & FX"},{"Droplet Off","120909174241704","Nature & FX"},{"Droplets","87113348083355","Nature & FX"},{"Drum","115568549029634","Media"},{"Drumstick","106344993451827","Nature & FX"},{"Dumbbell","113993674450781","UI & System"},{"Ear","71823695813881","Player"},{"Ear Off","100765656180074","Player"},{"Earth","113348236955169","Navigation"},{"Earth Lock","111830279336781","Navigation"},{"Eclipse","85129915897710","Nature & FX"},{"Egg","92869984203563","Nature & FX"},{"Egg Fried","108556359113001","Nature & FX"},{"Egg Off","107563600281861","Nature & FX"},{"Ellipsis","135684083424219","UI & System"},{"Ellipsis Vertical","118297480856691","UI & System"},{"Equal","97374854714827","UI & System"},{"Equal Approximately","90141476399800","UI & System"},{"Equal Not","126324187050744","UI & System"},{"Eraser","87620745097900","Tools"},{"Ethernet Port","101893758154117","Tools"},{"Euro","78253716122736","Economy"},{"EV Charger","127136616220885","Vehicles"},{"Expand","93460837745017","Navigation"},{"External Link","101006435522145","Navigation"},{"Eye Closed","124153680131957","Player"},{"Eye Off","101937481624072","Player"},{"Factory","86620579339802","UI & System"},{"Fan","118914543184615","UI & System"},{"Fast Forward","82260799111429","Media"},{"Feather","125673395695280","Nature & FX"},{"Fence","101893618491732","UI & System"},{"Ferris Wheel","103452135614919","UI & System"},{"Figma","136805652230791","Player"},{"File","130100423122751","UI & System"},{"File Archive","114667013705143","UI & System"},{"File Axis 3D","85883268783044","UI & System"},{"File Badge","105648560173028","Economy"},{"File Box","84162113956983","UI & System"},{"File Braces","139244550376801","Tools"},{"File Braces Corner","85963523487552","Navigation"},{"File Chart Column","100827332283445","Economy"},{"File Chart Column Increasing","87518730071268","Economy"},{"File Chart Line","122909264693973","Economy"},{"File Chart Pie","90116927791113","Economy"},{"File Check","130244973043061","UI & System"},{"File Check Corner","89375398465772","Navigation"},{"File Clock","108050391770483","UI & System"},{"File Code","131393077932985","Tools"},{"File Code Corner","101957320965392","Navigation"},{"File Cog","130912095520102","Tools"},{"File Diff","113022936376995","UI & System"},{"File Digit","83365644280292","UI & System"},{"File Down","111739753042598","UI & System"},{"File Exclamation Point","93255886408939","UI & System"},{"File Headphone","76602463582004","Media"},{"File Heart","131373217758865","Player"},{"File Image","89905655395899","Media"},{"File Input","90070397259775","UI & System"},{"File Key","109553127982162","Tools"},{"File Lock","102600751748939","Tools"},{"File Minus","116604508021540","UI & System"},{"File Minus Corner","84703803572375","Navigation"},{"File Music","77183264964612","Media"},{"File Output","78528956444008","UI & System"},{"File Pen","110377612858571","Tools"},{"File Pen Line","86572044252714","Tools"},{"File Play","93921642243843","Media"},{"File Plus","98643056751396","UI & System"},{"File Plus Corner","88500967563435","Navigation"},{"File Question Mark","101823318707033","UI & System"},{"File Scan","98657211445780","Tools"},{"File Search","85875442982800","UI & System"},{"File Search Corner","77741927521216","Navigation"},{"File Signal","88786967832954","UI & System"},{"File Sliders","107657341483826","Tools"},{"File Spreadsheet","130967573925995","UI & System"},{"File Stack","99635958111417","UI & System"},{"File Symlink","81384643298558","UI & System"},{"File Terminal","111975572618985","Tools"},{"File Text","137500879695259","UI & System"},{"File Type","85113095587563","UI & System"},{"File Type Corner","129136389387644","Navigation"},{"File Up","140189270097483","UI & System"},{"File User","87707987373570","Player"},{"File Video Camera","101063580139097","Media"},{"File Volume","137294500192987","Media"},{"File X","96507126079086","UI & System"},{"File X Corner","76225190795835","Navigation"},{"Files","129871741463403","UI & System"},{"Film","91809200045908","Media"},{"Fingerprint Pattern","118695290181491","Player"},{"Fire Extinguisher","112416224807167","UI & System"},{"Fish","111021382463121","Nature & FX"},{"Fish Off","73812506724142","Nature & FX"},{"Fish Symbol","104527919855482","Nature & FX"},{"Fishing Hook","122078605083855","UI & System"},{"Flag","138855044839618","Gaming & Arcade"},{"Flag Off","116609825120092","Gaming & Arcade"},{"Flag Triangle Left","93966912042507","Gaming & Arcade"},{"Flag Triangle Right","73403002899782","Gaming & Arcade"},{"Flame Kindling","119665075618121","Combat"},{"Flashlight","80811811226652","UI & System"},{"Flashlight Off","120937736673840","UI & System"},{"Flask Conical","136034291975821","Nature & FX"},{"Flask Conical Off","109695075978874","Nature & FX"},{"Flask Round","111522056289037","Nature & FX"},{"Flip Horizontal","118867696774555","UI & System"},{"Flip Horizontal 2","77607387284873","UI & System"},{"Flip Vertical","80437039383244","UI & System"},{"Flip Vertical 2","140678009509859","UI & System"},{"Flower","74442629399292","Nature & FX"},{"Flower 2","92006880793214","Nature & FX"},{"Focus","136864263136095","UI & System"},{"Fold Horizontal","100448558213049","UI & System"},{"Fold Vertical","116038949553991","UI & System"},{"Folder","74468149216972","UI & System"},{"Folder Archive","138810233548829","UI & System"},{"Folder Check","137547979813009","UI & System"},{"Folder Clock","136925032241660","UI & System"},{"Folder Closed","105138286946916","UI & System"},{"Folder Code","127917050780797","Tools"},{"Folder Cog","73918142388594","Tools"},{"Folder Dot","83232471313799","UI & System"},{"Folder Down","112513963467302","UI & System"},{"Folder Git","88484091829517","Tools"},{"Folder Git 2","133004018414427","Tools"},{"Folder Heart","81526898305549","Player"},{"Folder Input","93865737361942","UI & System"},{"Folder Kanban","76116156104257","UI & System"},{"Folder Key","116917607631781","Tools"},{"Folder Lock","70806324629081","Tools"},{"Folder Minus","99053668522488","UI & System"},{"Folder Open","113494038068082","UI & System"},{"Folder Open Dot","107172404777949","UI & System"},{"Folder Output","107289140633246","UI & System"},{"Folder Pen","112216366785309","Tools"},{"Folder Plus","104862579317589","UI & System"},{"Folder Root","75226567851201","UI & System"},{"Folder Search","96892542211061","UI & System"},{"Folder Search 2","91536758332478","UI & System"},{"Folder Symlink","129127060885101","UI & System"},{"Folder Sync","109341805408017","UI & System"},{"Folder Tree","98354046413033","Nature & FX"},{"Folder Up","107813317708540","UI & System"},{"Folder X","70674760174686","UI & System"},{"Folders","127080878441217","UI & System"},{"Footprints","103201682357056","Player"},{"Forklift","119950799151662","Vehicles"},{"Form","133144121776046","UI & System"},{"Forward","84648199751152","Navigation"},{"Frame","110417610219209","UI & System"},{"Framer","77185077489121","Player"},{"Frown","90246084624839","Player"},{"Fuel","90961258442580","Vehicles"},{"Fullscreen","115865369789153","UI & System"},{"Funnel","106376006166648","UI & System"},{"Funnel Plus","120037482631938","UI & System"},{"Funnel X","135031889375055","UI & System"},{"Gallery Horizontal","103982773688534","Media"},{"Gallery Horizontal End","75746626915624","Media"},{"Gallery Thumbnails","138635020915531","Media"},{"Gallery Vertical","89330694376714","Media"},{"Gallery Vertical End","91934618150566","Media"},{"Gamepad Directional","85159156161640","Gaming & Arcade"},{"Gauge","120567249015874","UI & System"},{"Gavel","88124920768990","UI & System"},{"Georgian Lari","103017149690931","Economy"},{"Ghost","106328952657518","Gaming & Arcade"},{"Gift","132134867818905","UI & System"},{"Git Branch","75044232454879","Tools"},{"Git Branch Minus","108908593732539","Tools"},{"Git Branch Plus","85165191416857","Tools"},{"Git Commit Horizontal","109888898881372","Tools"},{"Git Commit Vertical","125093495616623","Tools"},{"Git Compare","126483141664624","Tools"},{"Git Compare Arrows","102355002670443","Tools"},{"Git Fork","127454937687234","Tools"},{"Git Graph","136954481100283","Tools"},{"Git Merge","132873086349198","Tools"},{"Git Pull Request","77801360497729","Tools"},{"Git Pull Request Arrow","118595672551140","Tools"},{"Git Pull Request Closed","116222451949953","Tools"},{"Git Pull Request Create","92997297948204","Tools"},{"Git Pull Request Create Arrow","136004657510925","Tools"},{"Git Pull Request Draft","121318379933651","Tools"},{"Gitlab","102042449746172","Tools"},{"Glass Water","138256025908082","UI & System"},{"Glasses","89006529656797","Player"},{"Globe","92212450589588","Navigation"},{"Globe Lock","126058339347114","Navigation"},{"Goal","131122611050543","Gaming & Arcade"},{"GPU","73461019852208","Tools"},{"Graduation Cap","99707723453137","Player"},{"Grape","120098933701152","Nature & FX"},{"Grid 2x2","111563853238748","UI & System"},{"Grid 2x2 Check","133203187126083","UI & System"},{"Grid 2x2 Plus","95120135025226","UI & System"},{"Grid 2x2 X","124562113076146","UI & System"},{"Grid 3x2","117110639994940","UI & System"},{"Grid 3x3","89460097852620","UI & System"},{"Grip","89523786391090","UI & System"},{"Grip Horizontal","135032775483838","UI & System"},{"Grip Vertical","115374745199001","UI & System"},{"Group","119111776314954","UI & System"},{"Guitar","106637380057561","Media"},{"Ham","133730160403875","Nature & FX"},{"Hamburger","72066321113783","Nature & FX"},{"Hand","89365086107053","Player"},{"Hand Coins","123685247153924","Economy"},{"Hand Fist","123765308703711","Combat"},{"Hand Grab","89059452848633","Player"},{"Hand Heart","129822850522748","Player"},{"Hand Helping","132437388026934","Player"},{"Hand Metal","93536047133703","Player"},{"Hand Platter","71335744508162","Player"},{"Handbag","102764972349093","Player"},{"Handoff","76380881531197","UI & System"},{"Handshake","126467119555592","Player"},{"Hard Drive","131407461534511","Tools"},{"Hard Drive Download","128872504431393","Tools"},{"Hard Drive Upload","103387190026783","Tools"},{"Hard Hat","123876931083343","UI & System"},{"Hash","114460545628916","UI & System"},{"Hat Glasses","88688370129680","Player"},{"Haze","79061906819094","Nature & FX"},{"HD","96836603697209","UI & System"},{"HDMI Port","75938752139587","Tools"},{"Heading","104891098589008","UI & System"},{"Heading 1","80194720644498","UI & System"},{"Heading 2","95809297683315","UI & System"},{"Heading 3","79245863879666","UI & System"},{"Heading 4","93407938498257","UI & System"},{"Heading 5","71823240109107","UI & System"},{"Heading 6","122700701382068","UI & System"},{"Headphone Off","72621082449713","Media"},{"Headphones","122790824962784","Media"},{"Headset","124347517400609","Media"},{"Heart Crack","130397791546733","Player"},{"Heart Handshake","118891484759318","Player"},{"Heart Minus","127447285571144","Player"},{"Heart Off","106184825691910","Player"},{"Heart Plus","71021322141973","Player"},{"Heart Pulse","118698364700496","Player"},{"Heater","73239754369598","UI & System"},{"Helicopter","126903190824083","Vehicles"},{"Hexagon","88140530555239","UI & System"},{"Highlighter","90299830870747","Tools"},{"History","79033288810835","UI & System"},{"Hop","90827733670219","UI & System"},{"Hop Off","79060960837081","UI & System"},{"Hospital","138820935066448","UI & System"},{"Hotel","112198744409695","UI & System"},{"Hourglass","104912162909967","UI & System"},{"House Heart","83250267597643","Player"},{"House Plug","103094831781862","Tools"},{"House Plus","77024154451423","UI & System"},{"House WiFi","122540813156488","UI & System"},{"Ice Cream Bowl","96821431966042","Nature & FX"},{"Ice Cream Cone","79491855340760","Nature & FX"},{"ID Card","95848435073654","Player"},{"ID Card Lanyard","97321708385860","Player"},{"Image","95363568397236","Media"},{"Image Down","88471803785313","Media"},{"Image Minus","136747111653879","Media"},{"Image Off","123064060453507","Media"},{"Image Play","80955369998850","Media"},{"Image Plus","96645185532654","Media"},{"Image Up","117387610066397","Media"},{"Image Upscale","135135792569742","Media"},{"Images","139244693257162","Media"},{"Import","89291905371913","Tools"},{"Inbox","107556759483269","Player"},{"Indian Rupee","94182479411682","Economy"},{"Infinity","90904694166731","UI & System"},{"Info","126633647239092","UI & System"},{"Inspection Panel","92238875275264","UI & System"},{"Italic","129419426246276","UI & System"},{"Iteration CCW","138787416103994","UI & System"},{"Iteration CW","92005964959290","UI & System"},{"Japanese Yen","90550297221531","Economy"},{"Joystick","107203230630949","Gaming & Arcade"},{"Kanban","117984171913365","UI & System"},{"Kayak","100201287268768","Vehicles"},{"Key Round","114446738404837","Tools"},{"Key Square","117860012158479","Tools"},{"Keyboard","119681778821452","UI & System"},{"Keyboard Music","99342645130822","Media"},{"Keyboard Off","94449856347451","UI & System"},{"Lamp","135434497870910","UI & System"},{"Lamp Ceiling","96940983749533","UI & System"},{"Lamp Desk","120107444304070","UI & System"},{"Lamp Floor","78815183769360","UI & System"},{"Lamp Wall Down","83704115446428","UI & System"},{"Lamp Wall Up","134422649373517","UI & System"},{"Land Plot","95026630788736","UI & System"},{"Landmark","71722118135407","UI & System"},{"Languages","136378422800379","UI & System"},{"Laptop","92051964964566","UI & System"},{"Laptop Minimal","105451070737074","UI & System"},{"Laptop Minimal Check","70629809419468","UI & System"},{"Lasso","98469882295848","UI & System"},{"Lasso Select","116488598411179","UI & System"},{"Laugh","87828807079370","Player"},{"Layers","79332487729164","UI & System"},{"Layers 2","124181430439442","UI & System"},{"Layers Plus","92921144310256","UI & System"},{"Layout Dashboard","135778340622118","UI & System"},{"Layout Grid","98214291143480","UI & System"},{"Layout List","78945675059887","UI & System"},{"Layout Panel Left","85919738657029","UI & System"},{"Layout Panel Top","132602916391621","UI & System"},{"Layout Template","78039963555058","UI & System"},{"Leaf","139655802207519","Nature & FX"},{"Leafy Green","134341983355464","Nature & FX"},{"Lectern","106720144256893","UI & System"},{"Library","71343771209692","UI & System"},{"Library Big","113483726002719","UI & System"},{"Life Buoy","98509528203382","UI & System"},{"Ligature","115797048593720","UI & System"},{"Lightbulb","139512613040907","Nature & FX"},{"Lightbulb Off","138032952187215","Nature & FX"},{"Line Squiggle","105243843606625","UI & System"},{"Link","91337265184176","Tools"},{"Link 2","88554113001326","Tools"},{"Link 2 Off","102171461395850","Tools"},{"List","74855969717709","UI & System"},{"List Check","99146779773559","UI & System"},{"List Checks","118587692416092","UI & System"},{"List Chevrons Down Up","89961217955677","Navigation"},{"List Chevrons Up Down","116935920408433","Navigation"},{"List Collapse","79447132875032","UI & System"},{"List End","79629369410221","UI & System"},{"List Filter","93412973489327","UI & System"},{"List Filter Plus","97370038287598","UI & System"},{"List Indent Decrease","80781523528126","UI & System"},{"List Indent Increase","108866928532685","UI & System"},{"List Minus","101647702335152","UI & System"},{"List Music","111051268364444","Media"},{"List Ordered","112441382770473","UI & System"},{"List Plus","123540327898226","UI & System"},{"List Restart","96014008692156","UI & System"},{"List Start","128020282011325","UI & System"},{"List Todo","87389658416678","UI & System"},{"List Tree","105666413500348","Nature & FX"},{"List Video","82591573387740","Media"},{"List X","92798011154319","UI & System"},{"Loader","116871615283118","UI & System"},{"Loader Circle","83038105385445","UI & System"},{"Loader Pinwheel","134339306184635","UI & System"},{"Locate","89476079323544","Navigation"},{"Locate Fixed","78225631898533","Navigation"},{"Locate Off","72489367954012","Navigation"},{"Lock Keyhole","117601242779826","Tools"},{"Lock Keyhole Open","106974604820389","Tools"},{"Lock Open","128126709887118","Tools"},{"Log In","94541608620469","Navigation"},{"Log Out","127867064657395","Navigation"},{"Logs","135592529875556","UI & System"},{"Lollipop","71043876456685","Nature & FX"},{"Luggage","109841425350910","Player"},{"Magnet","98950520258632","Tools"},{"Mail","115764997219328","Player"},{"Mail Check","86013754545529","Player"},{"Mail Minus","80721998731574","Player"},{"Mail Open","80297362244338","Player"},{"Mail Plus","108706833569118","Player"},{"Mail Question Mark","77187144481086","Player"},{"Mail Search","132895590092295","Player"},{"Mail Warning","103422636639996","Player"},{"Mail X","72220499707505","Player"},{"Mailbox","106525080008371","Player"},{"Mails","91138622138649","Player"},{"Map","127720087698836","Navigation"},{"Map Minus","75583799076688","Navigation"},{"Map Pin","126788232088520","Navigation"},{"Map Pin Check","121385663139812","Navigation"},{"Map Pin Check Inside","112860759885317","Navigation"},{"Map Pin House","71813874327681","Navigation"},{"Map Pin Minus","136942673712098","Navigation"},{"Map Pin Minus Inside","103921457442006","Navigation"},{"Map Pin Off","111850172537778","Navigation"},{"Map Pin Pen","100471694481249","Navigation"},{"Map Pin Plus","93419278827017","Navigation"},{"Map Pin Plus Inside","86048592977490","Navigation"},{"Map Pin X","75176473790185","Navigation"},{"Map Pin X Inside","118717364980291","Navigation"},{"Map Pinned","103873649931738","Navigation"},{"Map Plus","129506627908256","Navigation"},{"Mars","87812659966654","Player"},{"Mars Stroke","127456513237622","Player"},{"Martini","98766313068954","Nature & FX"},{"Maximize","92485191441668","Navigation"},{"Maximize 2","131246110913732","Navigation"},{"Medal","91602036256176","Gaming & Arcade"},{"Megaphone","103837005537689","UI & System"},{"Megaphone Off","106269042858722","UI & System"},{"Meh","100304072905404","Player"},{"Memory Stick","138218452582030","Tools"},{"Menu","96553995054331","UI & System"},{"Merge","91095324501766","UI & System"},{"Message Circle","132757019038262","Player"},{"Message Circle Code","132226341085613","Tools"},{"Message Circle Dashed","123605234376775","Player"},{"Message Circle Heart","84343024942825","Player"},{"Message Circle More","90596669038451","Player"},{"Message Circle Off","121139816684102","Player"},{"Message Circle Plus","89303897747920","Player"},{"Message Circle Question Mark","85290676610195","Player"},{"Message Circle Reply","120052192956043","Navigation"},{"Message Circle Warning","123417755927937","Player"},{"Message Circle X","76519203353783","Player"},{"Message Square","92352931885730","Player"},{"Message Square Code","76811921150740","Tools"},{"Message Square Dashed","90149672600653","Player"},{"Message Square Diff","114115434350950","Player"},{"Message Square Dot","91568945167544","Player"},{"Message Square Heart","101981850021327","Player"},{"Message Square Lock","111677613132226","Tools"},{"Message Square More","121331535623343","Player"},{"Message Square Off","129942291020684","Player"},{"Message Square Plus","104013324677316","Player"},{"Message Square Quote","123165875582275","Player"},{"Message Square Reply","88845740450378","Navigation"},{"Message Square Share","133588301091434","Navigation"},{"Message Square Text","130300561285852","Player"},{"Message Square Warning","94781124814712","Player"},{"Message Square X","137317023371555","Player"},{"Messages Square","102007663529414","Player"},{"Mic","94771792150723","Media"},{"Mic Off","80627722268489","Media"},{"Mic Vocal","125694263843745","Media"},{"Microchip","94773621108015","Tools"},{"Microscope","93061170289367","Nature & FX"},{"Microwave","132046173502647","UI & System"},{"Milestone","88175667457093","Navigation"},{"Milk","115288277221649","Nature & FX"},{"Milk Off","74417234885303","Nature & FX"},{"Minimize","110869105682492","Navigation"},{"Minimize 2","81947867476451","Navigation"},{"Monitor","93735049249369","UI & System"},{"Monitor Check","115702743255470","UI & System"},{"Monitor Cloud","107561656112638","Nature & FX"},{"Monitor Cog","73234002214261","Tools"},{"Monitor Dot","86274870198377","UI & System"},{"Monitor Down","138246551640253","UI & System"},{"Monitor Off","93148631293053","UI & System"},{"Monitor Pause","137795468931388","Media"},{"Monitor Play","101107770472388","Media"},{"Monitor Smartphone","120799279372907","UI & System"},{"Monitor Speaker","95050717385172","Media"},{"Monitor Stop","109741623619931","UI & System"},{"Monitor Up","114125808800294","UI & System"},{"Monitor X","101630555144528","UI & System"},{"Moon","95605220866206","Nature & FX"},{"Moon Star","71573741266158","Nature & FX"},{"Motorbike","128163935052996","Vehicles"},{"Mountain","114300302118999","Navigation"},{"Mountain Snow","121301443377560","Navigation"},{"Mouse","92527282888075","UI & System"},{"Mouse Ban","92758136570984","UI & System"},{"Mouse Icon","121444903518457","UI & System"},{"Mouse Icon 2","93530051461054","UI & System"},{"Mouse Icon Off 2","89151441038259","UI & System"},{"Mouse Off","108427658795222","UI & System"},{"Mouse Pointer Clicked","71260120690449","UI & System"},{"Move","73317711159234","Navigation"},{"Move 3D","80856089280421","Navigation"},{"Move Diagonal","88445561885564","Navigation"},{"Move Diagonal 2","92640211114544","Navigation"},{"Move Down","114556214049834","Navigation"},{"Move Down Left","95466172061822","Navigation"},{"Move Down Right","139473143436374","Navigation"},{"Move Horizontal","124572382666041","Navigation"},{"Move Left","122272804616195","Navigation"},{"Move Right","99342777614237","Navigation"},{"Move Up","95632959550990","Navigation"},{"Move Up Left","117754516151341","Navigation"},{"Move Up Right","90071039571771","Navigation"},{"Move Vertical","120095720508872","Navigation"},{"Music 2","114903694643130","Media"},{"Music 3","100182744812136","Media"},{"Music 4","103084742681038","Media"},{"Navigation","73870456721300","Navigation"},{"Navigation 2","102361145282099","Navigation"},{"Navigation 2 Off","84890464879858","Navigation"},{"Navigation Off","99711883961249","Navigation"},{"Network","120258816539730","UI & System"},{"Newspaper","122208295894001","UI & System"},{"NFC","89514974131828","UI & System"},{"Non Binary","77907780335483","Player"},{"Notebook","97888881053412","UI & System"},{"Notebook Pen","113979325598512","Tools"},{"Notebook Tabs","124059959868028","UI & System"},{"Notebook Text","131789229799436","UI & System"},{"Notepad Text","96863908966435","UI & System"},{"Notepad Text Dashed","123110493503144","UI & System"},{"Nut","121783628284523","UI & System"},{"Nut Off","83383869239068","UI & System"},{"Octagon","94798380786623","UI & System"},{"Octagon Alert","74246319365999","UI & System"},{"Octagon Minus","121229254088419","UI & System"},{"Octagon Pause","86448727666730","Media"},{"Octagon X","121343303391640","UI & System"},{"Omega","110951641090559","UI & System"},{"Option","96708017892284","UI & System"},{"Orbit","78700456136234","Nature & FX"},{"Origami","122732753660049","UI & System"},{"Package","127438198290074","UI & System"},{"Package 2","115879134681827","UI & System"},{"Package Check","128798466611945","UI & System"},{"Package Minus","102029699562673","UI & System"},{"Package Open","79583201831838","UI & System"},{"Package Plus","95922930816412","UI & System"},{"Package Search","106041123561912","UI & System"},{"Package X","128659186220184","UI & System"},{"Paint Bucket","85674332814380","Tools"},{"Paint Roller","108501943329869","Tools"},{"Paintbrush","133413098698718","Tools"},{"Paintbrush Vertical","100503285249065","Tools"},{"Palette","105984703621000","Tools"},{"Panda","127709576857240","UI & System"},{"Panel Bottom","106343701926860","UI & System"},{"Panel Bottom Close","140656546143628","UI & System"},{"Panel Bottom Dashed","137204448144165","UI & System"},{"Panel Bottom Open","101416356295689","UI & System"},{"Panel Left","117883251448874","UI & System"},{"Panel Left Close","108143682326223","UI & System"},{"Panel Left Dashed","117239415955966","UI & System"},{"Panel Left Open","106604621503399","UI & System"},{"Panel Left Right Dashed","119482410627919","UI & System"},{"Panel Right","84412539670324","UI & System"},{"Panel Right Close","134810509874376","UI & System"},{"Panel Right Dashed","137452672862376","UI & System"},{"Panel Right Open","70970264816596","UI & System"},{"Panel Top","114233344851505","UI & System"},{"Panel Top Bottom Dashed","78597700915068","UI & System"},{"Panel Top Close","120556750386714","UI & System"},{"Panel Top Dashed","97298853964899","UI & System"},{"Panel Top Open","85674535618810","UI & System"},{"Panels Left Bottom","105949574232223","UI & System"},{"Panels Right Bottom","91532232332294","UI & System"},{"Panels Top Left","102844043981925","UI & System"},{"Paperclip","92969482157307","UI & System"},{"Parentheses","84769638933223","UI & System"},{"Parking Meter","100824362976738","Vehicles"},{"Party Popper","106801273517935","Gaming & Arcade"},{"Pause","102843309361702","Media"},{"Paw Print","79059077917448","Nature & FX"},{"PC Case","90111143361685","UI & System"},{"Pen","138938001027671","Tools"},{"Pen Line","83023425006940","Tools"},{"Pen Off","80269440554128","Tools"},{"Pen Tool","136585874788841","Tools"},{"Pencil","99130927275468","Tools"},{"Pencil Line","91358611189977","Tools"},{"Pencil Off","104631457612834","Tools"},{"Pencil Ruler","89582993356586","Tools"},{"Pentagon","113471756451862","UI & System"},{"Percent","78193906698640","Economy"},{"Person Standing","128632166110674","Player"},{"Philippine Peso","88775077165819","Economy"},{"Phone","134213293857341","Player"},{"Phone Call","82847880242970","Player"},{"Phone Forwarded","113392155801630","Player"},{"Phone Incoming","86840331368175","Player"},{"Phone Missed","81627849125130","Player"},{"Phone Off","94329620853002","Player"},{"Phone Outgoing","110557612092970","Player"},{"Pi","101046633383411","UI & System"},{"Piano","72000070378441","Media"},{"Picture In Picture","126365550952646","UI & System"},{"Picture In Picture 2","81316307444661","UI & System"},{"Piggy Bank","102600194422776","Economy"},{"Pilcrow","110157064486668","UI & System"},{"Pilcrow Left","119276034114835","UI & System"},{"Pilcrow Right","97437504786449","UI & System"},{"Pill","73262457071194","Player"},{"Pill Bottle","106128596880313","Player"},{"Pin","78109602187276","Navigation"},{"Pin Off","71483837832558","Navigation"},{"Pipette","94471179480627","Tools"},{"Pizza","140098950472729","Nature & FX"},{"Plane","134159558852449","Vehicles"},{"Plane Landing","115942949598640","Vehicles"},{"Plane Takeoff","130974101893436","Vehicles"},{"Plug","119221521225617","Tools"},{"Plug 2","118639457699221","Tools"},{"Plug Zap","84487676672765","Combat"},{"Pocket","80784856365462","UI & System"},{"Pocket Knife","109779524768484","Tools"},{"Podcast","138682289617867","Media"},{"Popcorn","129771707085249","Nature & FX"},{"Popsicle","133908523502897","Nature & FX"},{"Pound Sterling","116404356263129","Economy"},{"Power","131204589299088","UI & System"},{"Power Off","92346779674857","UI & System"},{"Presentation","74942168704619","UI & System"},{"Printer","92463369336291","UI & System"},{"Printer Check","128618630117120","UI & System"},{"Projector","87106526040373","UI & System"},{"Proportions","98091316431019","UI & System"},{"Puzzle","127995696705336","Gaming & Arcade"},{"Pyramid","100949094256743","UI & System"},{"QR Code","93291876996946","Tools"},{"Quote","94699300253379","UI & System"},{"Rabbit","121213289937806","Nature & FX"},{"Radar","85583617626084","Combat"},{"Radiation","81609429789488","Combat"},{"Radical","127772321718856","UI & System"},{"Radio","103806019687604","Media"},{"Radio Receiver","131125892077548","Media"},{"Radio Tower","109957384122910","Media"},{"Radius","131534922968193","UI & System"},{"Rail Symbol","130767158673804","UI & System"},{"Rainbow","113982832409067","Nature & FX"},{"Rat","110100629964052","Nature & FX"},{"Ratio","135447110852608","UI & System"},{"Receipt","101407507276926","Economy"},{"Receipt Cent","140398344626853","Economy"},{"Receipt Euro","101058273411020","Economy"},{"Receipt Indian Rupee","108887517050396","Economy"},{"Receipt Japanese Yen","83648365620883","Economy"},{"Receipt Pound Sterling","89229822961761","Economy"},{"Receipt Russian Ruble","85661103556936","Economy"},{"Receipt Swiss Franc","137220996788107","Economy"},{"Receipt Text","83823363127720","Economy"},{"Receipt Turkish Lira","137204913909605","Economy"},{"Rectangle Circle","102173817515218","UI & System"},{"Rectangle Ellipsis","92885527432213","UI & System"},{"Rectangle Goggles","135228327802357","UI & System"},{"Rectangle Horizontal","130465491712210","UI & System"},{"Rectangle Vertical","103860478197193","UI & System"},{"Recycle","74640648789333","UI & System"},{"Redo","86399275956450","Navigation"},{"Redo 2","112140739227533","Navigation"},{"Redo Dot","94475429883467","Navigation"},{"Refresh CCW","134881588833672","Navigation"},{"Refresh CCW Dot","106080022746294","Navigation"},{"Refresh CW","95894749312708","Navigation"},{"Refresh CW Off","118533555853801","Navigation"},{"Refrigerator","126386824040990","UI & System"},{"Regex","116433578664154","UI & System"},{"Remove Formatting","83409253939927","UI & System"},{"Repeat","122955941776080","Media"},{"Repeat 1","113343802510057","Media"},{"Repeat 2","118715452406516","Media"},{"Replace","125316021028966","UI & System"},{"Replace All","122796302629238","UI & System"},{"Reply","128658580867434","Navigation"},{"Reply All","139973149846867","Navigation"},{"Rewind","96037345822546","Media"},{"Ribbon","84440183460403","UI & System"},{"Rocking Chair","87512862491556","UI & System"},{"Roller Coaster","97221261114989","UI & System"},{"Rose","120841478020791","Nature & FX"},{"Rotate 3D","106021599412832","Navigation"},{"Rotate CCW","125262604141425","Navigation"},{"Rotate CCW Key","122531661190628","Navigation"},{"Rotate CCW Square","76830626684499","Navigation"},{"Rotate CW","96685576109168","Navigation"},{"Rotate CW Square","79731869969175","Navigation"},{"Route","123164379741812","Navigation"},{"Route Off","131605180470837","Navigation"},{"Router","131546567025209","UI & System"},{"Rows 2","93426991968345","UI & System"},{"Rows 3","108654858930238","UI & System"},{"Rows 4","113877025748342","UI & System"},{"RSS","89772163811695","UI & System"},{"Ruler","80045876562573","Tools"},{"Ruler Dimension Line","84294112298690","Tools"},{"Russian Ruble","81308871940842","Economy"},{"Sailboat","84069584724030","Vehicles"},{"Salad","83373394816786","Nature & FX"},{"Sandwich","128671542711922","Nature & FX"},{"Satellite","72265718138186","UI & System"},{"Satellite Dish","128266723253269","UI & System"},{"Saudi Riyal","107758451542059","Economy"},{"Save","112400162486605","Tools"},{"Save All","93203298266710","Tools"},{"Save Off","80193837922346","Tools"},{"Scale","73644438398569","Tools"},{"Scale 3D","98972365591536","Tools"},{"Scaling","117325722775301","UI & System"},{"Scan","71940405914183","Tools"},{"Scan Barcode","94795285277757","Tools"},{"Scan Eye","79532904035346","Tools"},{"Scan Face","78032763246209","Tools"},{"Scan Heart","96731545022701","Tools"},{"Scan Line","107805276246837","Tools"},{"Scan QR Code","118218704184360","Tools"},{"Scan Search","79335733735718","Tools"},{"Scan Text","136428622057391","Tools"},{"School","74497095628723","UI & System"},{"Scissors","96106454041019","Tools"},{"Scissors Line Dashed","92061055600380","Tools"},{"Scooter","106007360396200","Vehicles"},{"Screen Share","127622848163181","Navigation"},{"Screen Share Off","110187172659796","Navigation"},{"Scroll","127353039078322","UI & System"},{"Scroll Text","95298693214604","UI & System"},{"Search Alert","109989457849597","UI & System"},{"Search Check","127872211148527","UI & System"},{"Search Code","78421833816420","Tools"},{"Search Slash","107602259969892","UI & System"},{"Search X","70494577471804","UI & System"},{"Section","72535412712889","UI & System"},{"Send","89165624169656","Navigation"},{"Send Horizontal","79526016637100","Navigation"},{"Send To Back","127319278346391","Navigation"},{"Separator Horizontal","130620060606434","UI & System"},{"Separator Vertical","92979805084406","UI & System"},{"Server","137536208031314","Tools"},{"Server Cog","70371994347507","Tools"},{"Server Crash","99491557009012","Tools"},{"Server Off","138090854651117","Tools"},{"Settings 2","96558156857413","Tools"},{"Shapes","123396423017215","UI & System"},{"Share","89333562969581","Navigation"},{"Share 2","119136206763759","Navigation"},{"Sheet","117200102627465","UI & System"},{"Shell","113851526345268","Nature & FX"},{"Shield Alert","72592152158204","Combat"},{"Shield Ban","119718984709296","Combat"},{"Shield Check","86340411818675","Combat"},{"Shield Ellipsis","93818452980040","Combat"},{"Shield Half","73095865246719","Combat"},{"Shield Minus","109216534095360","Combat"},{"Shield Off","107388786632017","Combat"},{"Shield Plus","78958083176881","Combat"},{"Shield Question Mark","120849446753003","Combat"},{"Shield User","71540110307148","Combat"},{"Shield X","119312112858968","Combat"},{"Ship","94973442609361","Vehicles"},{"Ship Wheel","104493024571025","Vehicles"},{"Shirt","134319394249123","Player"},{"Shopping Bag","95775696224261","Economy"},{"Shopping Basket","90618274925212","Economy"},{"Shovel","140608321472828","Tools"},{"Shower Head","82793124217813","UI & System"},{"Shredder","101492899692839","UI & System"},{"Shrimp","80401697835315","Nature & FX"},{"Shrink","80803757494361","Navigation"},{"Shrub","86959196615873","Nature & FX"},{"Shuffle","128461116448337","Media"},{"Sigma","72195003047682","UI & System"},{"Signal","71147876825335","UI & System"},{"Signal High","100367974966293","UI & System"},{"Signal Low","126155480218446","UI & System"},{"Signal Medium","87658982034182","UI & System"},{"Signal Zero","133313286827021","UI & System"},{"Signature","102581614472988","UI & System"},{"Signpost","99830078977431","Navigation"},{"Signpost Big","94784873972932","Navigation"},{"Siren","82068007837742","Combat"},{"Skip Back","74011939017397","Media"},{"Skip Forward","96520921266486","Media"},{"Slack","119559850984274","Player"},{"Slash","82096244707473","UI & System"},{"Slice","128700626729695","UI & System"},{"Sliders Horizontal","123876321379439","Tools"},{"Sliders Vertical","130357323220558","Tools"},{"Smartphone","133870842381885","UI & System"},{"Smartphone Charging","80505285848667","UI & System"},{"Smartphone NFC","93226091568672","UI & System"},{"Smile","138814778500124","Player"},{"Smile Plus","99752653625789","Player"},{"Snail","125435152627281","Nature & FX"},{"Snowflake","75661371783004","Nature & FX"},{"Soap Dispenser Droplet","115378482861734","Nature & FX"},{"Sofa","100417970054656","UI & System"},{"Solar Panel","84859035296626","Nature & FX"},{"Soup","96309833062349","Nature & FX"},{"Space","80752906994006","UI & System"},{"Spade","71742021235978","Gaming & Arcade"},{"Sparkle","130375878847546","Gaming & Arcade"},{"Speaker","111902009200624","Media"},{"Speech","127588974391928","Player"},{"Spell Check","105055521862395","UI & System"},{"Spell Check 2","112209696721121","UI & System"},{"Spline","84335724959378","UI & System"},{"Spline Mouse","138706710437293","UI & System"},{"Split","122209185239235","UI & System"},{"Spool","71567611373056","UI & System"},{"Spotlight","96898022141873","UI & System"},{"Spray Can","83372024294117","Tools"},{"Sprout","75388739294352","Nature & FX"},{"Square","107410263353142","UI & System"},{"Square Activity","97785146377298","UI & System"},{"Square Arrow Down","135885973924927","UI & System"},{"Square Arrow Down Left","70636721350942","UI & System"},{"Square Arrow Down Right","84644859419565","UI & System"},{"Square Arrow Left","102934849800435","UI & System"},{"Square Arrow Out Down Left","82820674545936","UI & System"},{"Square Arrow Out Down Right","114936122515785","UI & System"},{"Square Arrow Out Up Left","140148709603387","UI & System"},{"Square Arrow Out Up Right","94282635264255","UI & System"},{"Square Arrow Right","96148378656113","UI & System"},{"Square Arrow Up","86424682556011","UI & System"},{"Square Arrow Up Left","134103395409664","UI & System"},{"Square Arrow Up Right","105927024691308","UI & System"},{"Square Asterisk","114665269092931","UI & System"},{"Square Bottom Dashed Scissors","128863053168769","Tools"},{"Square Chart Gantt","127864761850920","Economy"},{"Square Check","99106923654562","UI & System"},{"Square Check Big","85704508931193","UI & System"},{"Square Chevron Down","115177915436926","Navigation"},{"Square Chevron Left","112691961645440","Navigation"},{"Square Chevron Right","126454661824012","Navigation"},{"Square Chevron Up","125552728199404","Navigation"},{"Square Code","95794837955080","Tools"},{"Square Dashed","71540521521573","UI & System"},{"Square Dashed Bottom","89165879638583","UI & System"},{"Square Dashed Bottom Code","91961704224744","Tools"},{"Square Dashed Kanban","102393332233121","UI & System"},{"Square Dashed Top Solid","110837638450057","UI & System"},{"Square Divide","125287653873251","UI & System"},{"Square Dot","89820441854724","UI & System"},{"Square Equal","140593500473868","UI & System"},{"Square Function","119970265319657","UI & System"},{"Square Kanban","127926748415718","UI & System"},{"Square Library","125711511200775","UI & System"},{"Square M","110078210285502","UI & System"},{"Square Menu","87896613807995","UI & System"},{"Square Minus","122947731529833","UI & System"},{"Square Parking","72852718955330","Vehicles"},{"Square Parking Off","85711065197219","Vehicles"},{"Square Pause","88985955986824","Media"},{"Square Pen","107895116277719","Tools"},{"Square Percent","95676234328060","Economy"},{"Square Pi","76142524305484","UI & System"},{"Square Pilcrow","115494737146996","UI & System"},{"Square Play","94699418628413","Media"},{"Square Plus","117548848544400","UI & System"},{"Square Power","87181962178872","UI & System"},{"Square Radical","86793819657275","UI & System"},{"Square Round Corner","120384030220182","Navigation"},{"Square Scissors","106485428124605","Tools"},{"Square Sigma","94479322986214","UI & System"},{"Square Slash","86195645723101","UI & System"},{"Square Split Horizontal","88646501501085","UI & System"},{"Square Split Vertical","121969732374490","UI & System"},{"Square Square","107802058233441","UI & System"},{"Square Stack","127340888288056","UI & System"},{"Square Star","80291115280409","Nature & FX"},{"Square Stop","132832747737376","UI & System"},{"Square Terminal","109462683793617","Tools"},{"Square User","121849081779264","Player"},{"Square User Round","116069620092920","Player"},{"Square X","94936956294880","UI & System"},{"Squares Exclude","100480613626538","UI & System"},{"Squares Intersect","87519386908120","UI & System"},{"Squares Subtract","83572770732703","UI & System"},{"Squares Unite","91656732125812","UI & System"},{"Squircle","100348534043476","UI & System"},{"Squircle Dashed","113470692517483","UI & System"},{"Squirrel","100153247386644","Nature & FX"},{"Stamp","89165382866604","UI & System"},{"Star Half","119465714669459","Nature & FX"},{"Star Off","128349593047125","Nature & FX"},{"Step Back","78055440754290","UI & System"},{"Step Forward","83541344597110","Navigation"},{"Stethoscope","109443077731876","Player"},{"Sticker","101830864274866","UI & System"},{"Sticky Note","91383951281309","UI & System"},{"Stone","79615834567389","Nature & FX"},{"Store","93780860756380","Economy"},{"Stretch Horizontal","108218328548287","UI & System"},{"Stretch Vertical","86301243151808","UI & System"},{"Strikethrough","87622390855150","UI & System"},{"Subscript","134448928185725","UI & System"},{"Sun","140556911959904","Nature & FX"},{"Sun Dim","95209899832022","Nature & FX"},{"Sun Medium","79671948458691","Nature & FX"},{"Sun Moon","78434526862355","Nature & FX"},{"Sun Snow","126190177963257","Nature & FX"},{"Sunrise","122317538717282","Nature & FX"},{"Sunset","96516693507714","Nature & FX"},{"Superscript","93575169201457","UI & System"},{"Swatch Book","140652626315365","UI & System"},{"Swiss Franc","94311357344533","Economy"},{"Switch Camera","116023311435335","Media"},{"Syringe","76759396190656","UI & System"},{"Table","74313517928956","UI & System"},{"Table 2","100920203877938","UI & System"},{"Table Cells Merge","76985636625805","UI & System"},{"Table Cells Split","133267156334316","UI & System"},{"Table Columns Split","124992707429628","UI & System"},{"Table Of Contents","98553791706988","UI & System"},{"Table Properties","107926897389911","UI & System"},{"Table Rows Split","75774007089336","UI & System"},{"Tablet","117334889599247","UI & System"},{"Tablet Smartphone","109254181370156","UI & System"},{"Tablets","76314021154439","UI & System"},{"Tag","114719284818322","Economy"},{"Tags","83097169651868","Economy"},{"Tally 1","85712011850388","UI & System"},{"Tally 2","96133417285989","UI & System"},{"Tally 3","139697799395218","UI & System"},{"Tally 4","98682391308311","UI & System"},{"Tally 5","122713854806222","UI & System"},{"Tangent","94221855173117","UI & System"},{"Telescope","95629233895113","Nature & FX"},{"Tent","74053747774277","Navigation"},{"Tent Tree","96455120963963","Navigation"},{"Test Tube","111968827144888","Nature & FX"},{"Test Tube Diagonal","106332609235567","Nature & FX"},{"Test Tubes","85585258551679","UI & System"},{"Text Align Center","93246873954543","UI & System"},{"Text Align End","111769222003544","UI & System"},{"Text Align Justify","97117186107750","UI & System"},{"Text Align Start","102326142597808","UI & System"},{"Text Cursor","91833066765462","UI & System"},{"Text Cursor Input","83698332720549","UI & System"},{"Text Initial","135186691884882","UI & System"},{"Text Quote","87145347771142","UI & System"},{"Text Search","130407405117072","UI & System"},{"Text Select","77800987571993","UI & System"},{"Text Wrap","131246450629173","UI & System"},{"Theater","70463025898992","UI & System"},{"Thermometer","140351205288640","Nature & FX"},{"Thermometer Snowflake","107668026775981","Nature & FX"},{"Thermometer Sun","135430724644478","Nature & FX"},{"Thumbs Down","98668257868671","Player"},{"Thumbs Up","95750129968241","Player"},{"Ticket","138726473328377","Economy"},{"Ticket Check","114872377839025","Economy"},{"Ticket Minus","140375081740347","Economy"},{"Ticket Percent","119204659791021","Economy"},{"Ticket Plus","128882111194335","Economy"},{"Ticket Slash","125092577152991","Economy"},{"Ticket X","118874492426926","Economy"},{"Tickets","104005942884149","Economy"},{"Tickets Plane","113553744569700","Vehicles"},{"Timer","96981369974177","UI & System"},{"Timer Off","79088487864012","UI & System"},{"Timer Reset","119355179890088","UI & System"},{"Toggle Left","79894766189051","UI & System"},{"Toggle Right","119121099775136","UI & System"},{"Toilet","75953964428551","UI & System"},{"Tool Case","80788940406917","Tools"},{"Toolbox","85008933826428","Tools"},{"Tornado","96155806014887","Nature & FX"},{"Torus","76122839575253","UI & System"},{"Touchpad","127638554705953","UI & System"},{"Touchpad Off","75359417801156","UI & System"},{"Tower Control","117017320298375","UI & System"},{"Toy Brick","136341712732628","Gaming & Arcade"},{"Tractor","140349038560814","Vehicles"},{"Traffic Cone","84791822935941","Vehicles"},{"Train Front","110782792492494","Vehicles"},{"Train Front Tunnel","127710725774306","Vehicles"},{"Train Track","132435280839784","Vehicles"},{"Tram Front","79896941592290","Vehicles"},{"Transgender","133121339818049","Player"},{"Trash 2","117439689014882","UI & System"},{"Tree Deciduous","116181646524805","Nature & FX"},{"Tree Palm","80327868021941","Nature & FX"},{"Tree Pine","121402972915975","Nature & FX"},{"Trees","92588525436699","Nature & FX"},{"Trello","138635952088574","Player"},{"Trending Down","87982405906889","Economy"},{"Trending Up","96250137687691","Economy"},{"Trending Up Down","107602668285299","Economy"},{"Triangle","113045437221704","UI & System"},{"Triangle Alert","124509031427373","UI & System"},{"Triangle Dashed","121656794624658","UI & System"},{"Triangle Right","111731706173212","UI & System"},{"Truck","76904514093084","Vehicles"},{"Truck Electric","124831811798751","Vehicles"},{"Turkish Lira","94535853578884","Economy"},{"Turntable","112436259177295","Media"},{"Turtle","107236992071925","Nature & FX"},{"TV","127751752382707","Media"},{"TV Minimal","132062872693208","Media"},{"TV Minimal Play","82674587403011","Media"},{"Type","100309040972104","UI & System"},{"Type Outline","108184355995654","UI & System"},{"Umbrella","136981903274327","UI & System"},{"Umbrella Off","74971622725195","UI & System"},{"Underline","107582531444133","UI & System"},{"Undo","121565255845930","Navigation"},{"Undo 2","117338880762424","Navigation"},{"Undo Dot","105578041667681","Navigation"},{"Unfold Horizontal","132881451868312","UI & System"},{"Unfold Vertical","82900048442834","UI & System"},{"Ungroup","86787685354192","UI & System"},{"University","138714471242474","UI & System"},{"Unlink","78522735517246","Tools"},{"Unlink 2","111452266035342","Tools"},{"Unplug","101953597147035","Tools"},{"USB","96934667928034","Tools"},{"User Check","131274367012383","Player"},{"User Cog","78630080276148","Tools"},{"User Lock","80020020683415","Tools"},{"User Minus","75021205749282","Player"},{"User Pen","110600757106775","Tools"},{"User Plus","139828423530787","Player"},{"User Round","108256622731883","Player"},{"User Round Check","128502216955679","Player"},{"User Round Cog","119949544659034","Tools"},{"User Round Minus","111916647449847","Player"},{"User Round Pen","90776547930432","Tools"},{"User Round Plus","121070909166951","Player"},{"User Round Search","115613980561789","Player"},{"User Round X","99131702997463","Player"},{"User Search","107682591426037","Player"},{"User Star","108166271475205","Nature & FX"},{"User X","90644659435609","Player"},{"Users Round","96906563206392","Player"},{"Utensils","102864167552952","UI & System"},{"Utensils Crossed","130690376306157","UI & System"},{"Utility Pole","76083288005825","UI & System"},{"Van","126012057412940","Vehicles"},{"Variable","73658833226081","UI & System"},{"Vault","106884059642857","Economy"},{"Vector Square","96232724460357","UI & System"},{"Vegan","83704839609173","UI & System"},{"Venetian Mask","126610996951972","Player"},{"Venus","134253298264350","Player"},{"Venus And Mars","134254911395028","Player"},{"Vibrate","133910632827439","UI & System"},{"Vibrate Off","108090899311455","UI & System"},{"Video","79839255033007","Media"},{"Video Off","126229776973262","Media"},{"Videotape","129079491928893","Media"},{"View","83806744523195","UI & System"},{"Voicemail","108177137269095","Player"},{"Volleyball","136879210883491","Gaming & Arcade"},{"Volume","106970139826695","Media"},{"Volume 1","127962665626890","Media"},{"Volume Off","74171545476008","Media"},{"Volume X","125701257896224","Media"},{"Vote","78236220793924","UI & System"},{"Wallet","84143083304675","Economy"},{"Wallet Cards","127704686439122","Economy"},{"Wallet Minimal","139995048008054","Economy"},{"Wallpaper","81703460811235","UI & System"},{"Wand","102117982047777","Nature & FX"},{"Wand Sparkles","107072792831504","Gaming & Arcade"},{"Warehouse","76089249701285","UI & System"},{"Washing Machine","126566544855148","UI & System"},{"Watch","134667924128439","UI & System"},{"Waves","107404960582027","Nature & FX"},{"Waves Arrow Down","98021041137547","Nature & FX"},{"Waves Arrow Up","85926714432983","Nature & FX"},{"Waves Ladder","136846674755985","Nature & FX"},{"Waypoints","76856137416718","Navigation"},{"Webcam","77890824799574","Media"},{"Webhook","97808652585626","Tools"},{"Webhook Off","108388624050533","Tools"},{"Weight","72951161053793","UI & System"},{"Weight Tilde","118142783726421","UI & System"},{"Wheat","111876932207712","Nature & FX"},{"Wheat Off","89889281189621","Nature & FX"},{"Whole Word","73999801914738","UI & System"},{"WiFi Cog","97838574603370","Tools"},{"WiFi High","77361526295441","UI & System"},{"WiFi Low","100100188961333","UI & System"},{"WiFi Off","87378873665330","UI & System"},{"WiFi Pen","115716754812385","Tools"},{"WiFi Sync","71230413065715","UI & System"},{"WiFi Zero","78862061429371","UI & System"},{"Wind","118479244779346","Nature & FX"},{"Wind Arrow Down","80205198230688","Nature & FX"},{"Wine","109952706551181","Nature & FX"},{"Wine Off","91565150251945","Nature & FX"},{"Workflow","126331452502621","Tools"},{"Worm","96966895646067","Nature & FX"},{"Zap Off","87464889682238","Combat"},{"Zoom In","120115979969754","Navigation"},{"Zoom Out","93164621586441","Navigation"}}
+    local CardElements = {}
+
+    local function _applyFiltering()
+        local isAll = State.ActiveCategoryLower == "all"
+        local targetCat = State.ActiveCategoryLower
+        for i = 1, #CardElements do
+            local entry = CardElements[i]
+            if entry ~= nil then
+                local visible = isAll or entry.Category == targetCat
+                if entry.Button.Visible ~= visible then
+                    entry.Button.Visible = visible
+                end
+            end
+        end
+    end
+
+    for idx = 1, #Categories do
+        local catName = Categories[idx]
+        local isDefault = catName == "All"
+        local btn = _safeMake("TextButton", {
+            Text = catName,
+            Font = Enum.Font.GothamMedium,
+            TextSize = 9,
+            TextColor3 = isDefault and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(205, 205, 205),
+            BackgroundColor3 = isDefault and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(14, 14, 14),
+            BackgroundTransparency = isDefault and 0 or 0.15,
+            Size = UDim2.new(0, 74, 1, 0),
+            BorderSizePixel = 0,
+            AutoButtonColor = false,
+            ZIndex = 4,
+        }, CatScroll)
+        _safeMake("UICorner", { CornerRadius = UDim.new(0, 7) }, btn)
+
+        Janitor:Add(btn.MouseButton1Click:Connect(function()
+            if State.ActiveCategory == catName then
+                return
+            end
+            State.ActiveCategory = catName
+            State.ActiveCategoryLower = string.lower(catName)
+            for name, other in pairs(CategoryButtons) do
+                local active = name == catName
+                _safeTween(other, TweenInfo.new(0.14), {
+                    BackgroundColor3 = active and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(14, 14, 14),
+                    TextColor3 = active and Color3.fromRGB(0, 0, 0) or Color3.fromRGB(205, 205, 205),
+                    BackgroundTransparency = active and 0 or 0.15,
+                })
+            end
+            _applyFiltering()
+        end))
+
+        CategoryButtons[catName] = btn
+    end
+
+    local hoverInInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local hoverOutInfo = TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+    task.spawn(function()
+        local total = #RawIconData
+        for i = 1, total do
+            if State.IsDisposed or ScreenGui.Parent == nil then
+                break
+            end
+            local row = RawIconData[i]
+            local iconName = row[1]
+            local assetId = row[2]
+            local category = row[3]
+            local catLower = string.lower(category)
+            local fullAsset = "rbxassetid://" .. assetId
+
+            local card = _safeMake("TextButton", {
+                Name = iconName,
+                Text = "",
+                BackgroundColor3 = Color3.fromRGB(10, 10, 10),
+                BackgroundTransparency = 0.22,
+                BorderSizePixel = 0,
+                AutoButtonColor = false,
+                Visible = (State.ActiveCategoryLower == "all" or catLower == State.ActiveCategoryLower),
+                ZIndex = 4,
+            }, ScrollList)
+            _safeMake("UICorner", { CornerRadius = UDim.new(0, 6) }, card)
+
+            _safeMake("ImageLabel", {
+                Image = fullAsset,
+                ImageColor3 = Color3.fromRGB(255, 255, 255),
+                Size = UDim2.new(0, 16, 0, 16),
+                Position = UDim2.new(0, 7, 0.5, -8),
+                BackgroundTransparency = 1,
+                ZIndex = 5,
+            }, card)
+
+            _safeMake("TextLabel", {
+                Text = iconName,
+                TextColor3 = Color3.fromRGB(240, 240, 240),
+                Font = Enum.Font.GothamMedium,
+                TextSize = 10,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                Position = UDim2.new(0, 29, 0, 5),
+                Size = UDim2.new(1, -33, 0, 13),
+                BackgroundTransparency = 1,
+                ZIndex = 5,
+            }, card)
+
+            _safeMake("TextLabel", {
+                Text = assetId,
+                TextColor3 = Color3.fromRGB(130, 130, 130),
+                Font = Enum.Font.Code,
+                TextSize = 8,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                Position = UDim2.new(0, 29, 0, 19),
+                Size = UDim2.new(1, -33, 0, 12),
+                BackgroundTransparency = 1,
+                ZIndex = 5,
+            }, card)
+
+            card.MouseEnter:Connect(function()
+                _safeTween(card, hoverInInfo, {
+                    BackgroundColor3 = Color3.fromRGB(26, 26, 26),
+                    BackgroundTransparency = 0.08,
+                })
+            end)
+            card.MouseLeave:Connect(function()
+                _safeTween(card, hoverOutInfo, {
+                    BackgroundColor3 = Color3.fromRGB(10, 10, 10),
+                    BackgroundTransparency = 0.22,
+                })
+            end)
+            card.MouseButton1Up:Connect(function()
+                local okCopy = _copyToClipboard(fullAsset)
+                _showToast(okCopy and "setclipboard" or "Asset", fullAsset)
+            end)
+
+            CardElements[i] = {
+                Button = card,
+                Category = catLower,
+            }
+            State.CardsBuilt = i
+
+            if i % Config.ChunkSize == 0 then
+                task.wait()
+            end
+        end
+    end)
+
+    local function _setMinimized(nextMin)
+        if State.IsClosing or State.IsDisposed then
+            return
+        end
+        State.IsMinimized = nextMin == true
+        State.TransitionToken = State.TransitionToken + 1
+        local token = State.TransitionToken
+        local info = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+        if State.IsMinimized then
+            State.StatsVisible = false
+            State.ParticlesActive = false
+            BodyFrame.Visible = false
+            StatsLabel.Visible = false
+            ParticleLayer.Visible = false
+            MinimizeBtn.Text = "+"
+            _safeTween(MainWindow, info, { Size = minSize })
+            _safeTween(MainCorner, info, { CornerRadius = minRadius })
+            _safeTween(MainStroke, info, { Thickness = 1.5, Transparency = 0.08 })
+            _safeTween(TitleLabel, info, { Size = UDim2.new(1, -92, 1, 0) })
+        else
+            MinimizeBtn.Text = "-"
+            _safeTween(MainWindow, info, { Size = normalSize })
+            _safeTween(MainCorner, info, { CornerRadius = normalRadius })
+            _safeTween(MainStroke, info, { Thickness = 1.3, Transparency = 0.28 })
+            _safeTween(TitleLabel, info, { Size = UDim2.new(0, 100, 1, 0) })
+            task.delay(0.12, function()
+                if State.TransitionToken == token and not State.IsMinimized and not State.IsDisposed then
+                    State.StatsVisible = true
+                    State.ParticlesActive = Config.UseParticles
+                    BodyFrame.Visible = true
+                    StatsLabel.Visible = true
+                    ParticleLayer.Visible = Config.UseParticles
+                end
+            end)
+        end
+    end
+
+    Janitor:Add(MinimizeBtn.MouseButton1Click:Connect(function()
+        _setMinimized(not State.IsMinimized)
+    end))
+
+    Janitor:Add(CloseBtn.MouseButton1Click:Connect(function()
+        if State.IsClosing or State.IsDisposed then
+            return
+        end
+        State.IsClosing = true
+        State.ParticlesActive = false
+        local tw = _safeTween(MainWindow, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+            Size = UDim2.new(0, State.IsMinimized and Config.MinWidth or Config.NormalWidth, 0, 0),
+            BackgroundTransparency = 1,
+        })
+        if tw ~= nil then
+            tw.Completed:Connect(_dispose)
+        else
+            _dispose()
+        end
+    end))
+
+    local dragInput = nil
+    local dragStart = Vector3.zero
+    local curX = initX
+    local curY = initY
+    local targetX = initX
+    local targetY = initY
+    local startX = initX
+    local startY = initY
+
+    local function _clampTarget(nx, ny)
+        if not Config.ClampToViewport then
+            return nx, ny
+        end
+        local vp = _getViewport()
+        local w = State.IsMinimized and Config.MinWidth or Config.NormalWidth
+        local h = State.IsMinimized and Config.MinHeight or Config.NormalHeight
+        local minBoundX = -w + 72
+        local maxBoundX = vp.X - 72
+        local minBoundY = 0
+        local maxBoundY = math.max(0, vp.Y - h)
+        return math.clamp(nx, minBoundX, maxBoundX), math.clamp(ny, minBoundY, maxBoundY)
+    end
+
+    Janitor:Add(TitleBar.InputBegan:Connect(function(input)
+        local t = input.UserInputType
+        local isPrimary = t == Enum.UserInputType.MouseButton1 or (_env.IsTouchDevice and t == Enum.UserInputType.Touch)
+        if not isPrimary or State.IsClosing then
+            return
+        end
+        State.IsDragging = true
+        State.HasDragged = false
+        dragInput = input
+        dragStart = input.Position
+        startX = curX
+        startY = curY
+        targetX = curX
+        targetY = curY
+
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                if dragInput == input then
+                    State.IsDragging = false
+                    dragInput = nil
+                end
+            end
+        end)
+    end))
+
+    Janitor:Add(TitleBar.InputChanged:Connect(function(input)
+        local t = input.UserInputType
+        if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end))
+
+    if UserInputService ~= nil then
+        Janitor:Add(UserInputService.InputChanged:Connect(function(input)
+            if not State.IsDragging or State.IsClosing then
+                return
+            end
+            local t = input.UserInputType
+            local valid = input == dragInput or t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch
+            if valid then
+                local delta = input.Position - dragStart
+                if math.abs(delta.X) > 2 or math.abs(delta.Y) > 2 then
+                    State.HasDragged = true
+                end
+                targetX, targetY = _clampTarget(startX + delta.X, startY + delta.Y)
+            end
+        end))
+    end
+
+    local animClock = 0
+    local fpsWindow = tick()
+    local frameCounter = 0
+
+    if RunService ~= nil then
+        Janitor:Add(RunService.RenderStepped:Connect(function(dt)
+            if State.IsDisposed then
+                return
+            end
+            local clampedDt = math.min(dt, 0.05)
+            animClock = animClock + clampedDt
+
+            local sweep = math.sin(animClock * Config.GradientSpeed) * 0.7
+            TitleGradient.Offset = Vector2.new(sweep, 0)
+            BorderGradient.Rotation = (animClock * Config.BorderSpinSpeed) % 360
+            StatusDot.BackgroundTransparency = 0.25 + (math.sin(animClock * 3.1) * 0.25)
+
+            local dx = targetX - curX
+            local dy = targetY - curY
+            if State.IsDragging or math.abs(dx) > 0.2 or math.abs(dy) > 0.2 then
+                local alpha = 1 - math.exp(-Config.DragDamping * clampedDt)
+                curX = curX + dx * alpha
+                curY = curY + dy * alpha
+                MainWindow.Position = UDim2.new(0, curX, 0, curY)
+            end
+
+            if State.ParticlesActive then
+                for i = 1, #ParticlePool do
+                    local ember = ParticlePool[i]
+                    if ember.Active then
+                        ember.Life = ember.Life + clampedDt
+                        ember.Y = ember.Y - ember.Vy * clampedDt
+                        ember.X = ember.X + math.sin(ember.Life * 2.2 + ember.Phase) * ember.Drift * clampedDt
+                        local progress = ember.Life / ember.MaxLife
+                        if progress >= 1 or ember.Y < -0.08 then
+                            _resetEmber(ember, false)
+                        else
+                            local fade = progress < 0.2 and (progress / 0.2) or ((1 - (progress - 0.2) / 0.8) ^ 1.35)
+                            local flicker = 0.82 + math.sin(ember.Life * 9 + ember.Phase) * 0.18
+                            local vis = math.clamp(fade * flicker, 0, 1)
+                            local coreTrans = math.clamp(1 - (1 - ember.BaseTrans) * vis, 0.72, 1)
+                            local glowTrans = math.clamp(1 - (1 - ember.BaseTrans) * vis * 0.42, 0.86, 1)
+                            ember.Glow.Position = UDim2.new(ember.X, 0, ember.Y, 0)
+                            ember.Glow.BackgroundTransparency = glowTrans
+                            ember.Core.BackgroundTransparency = coreTrans
+                        end
+                    end
+                end
+            end
+
+            frameCounter = frameCounter + 1
+            local now = tick()
+            local elapsed = now - fpsWindow
+            if elapsed >= 1.0 then
+                local fps = math.floor((frameCounter / elapsed) + 0.5)
+                frameCounter = 0
+                fpsWindow = now
+                if State.StatsVisible then
+                    local pingMs = 0
+                    local hasPing = false
+                    pcall(function()
+                        if Stats ~= nil and Stats.Network ~= nil and Stats.Network.ServerStatsItem ~= nil then
+                            local item = Stats.Network.ServerStatsItem:FindFirstChild("Data Ping")
+                            if item ~= nil then
+                                pingMs = math.floor(item:GetValue() + 0.5)
+                                hasPing = true
+                            end
+                        end
+                    end)
+                    StatsLabel.Text = "FPS: " .. tostring(fps) .. " | Ping: " .. (hasPing and (tostring(pingMs) .. "ms") or "--")
+                end
+            end
+        end))
+    end
+
+    Janitor:Add(ScreenGui.Destroying:Connect(function()
+        if not State.IsDisposed then
+            State.IsDisposed = true
+            State.ParticlesActive = false
+            Janitor:Cleanup()
+            if type(_global) == "table" and _global[_sessionKey] ~= nil then
+                _global[_sessionKey] = nil
+            end
+        end
+    end))
+end, function(err)
+    return tostring(err)
+end)
+
+if not _ok then
+    pcall(warn, "[IconPack] Load failed: " .. tostring(_err))
+end
